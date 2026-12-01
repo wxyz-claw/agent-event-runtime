@@ -1,0 +1,30 @@
+name: Queue post-merge review
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  queue:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # This job updates PR metadata only. It never checks out or runs PR code.
+      - name: Mark the merged PR for independent review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels"
+          reviewed=$(gh api "$labels" --method POST --input - \
+            --jq 'any(.[]; .name == "post-merge-reviewed")' <<< '{"labels":["post-merge-pending"]}')
+          if [[ "$reviewed" == true ]]; then
+            # A fast reviewer or a workflow rerun can reach an already completed PR.
+            gh api "$labels/post-merge-pending" --method DELETE --silent ||
+              [[ "$(gh api "$labels" --jq 'any(.[]; .name == "post-merge-pending")')" == false ]]
+          fi
