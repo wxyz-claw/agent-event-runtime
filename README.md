@@ -14,6 +14,18 @@ npm run demo
 
 The demo creates a watch over MCP stdio and closes the client while the condition is false. A separate worker observes a generated JSON fixture becoming ready. The loopback receiver commits the event, runs its queued job and reports `"accepted":1,"processed":1`. Each run uses fresh state, a generated key and an OS-assigned port. [Run the processes separately](docs/setup.md)
 
+## Run it as a service
+
+From a checkout you intend to keep, install the background worker and signed inbox receiver under your own account. macOS uses launchd. Linux uses a systemd user manager. The MCP client launches its stdio server separately and can disconnect while a watch is pending.
+
+```sh
+node bin/service.mjs install
+node bin/service.mjs status
+node bin/service.mjs mcp-config
+```
+
+Copy the printed server entry into your MCP client. The service manager restarts failed processes and reopens the same watches and inbox. [Deployment, upgrades and recovery](docs/deployment.md) · [Connecting a source or inbox handler](docs/adapters.md)
+
 ## Choose a watch
 
 | Tool | Use it when | First reliable observation |

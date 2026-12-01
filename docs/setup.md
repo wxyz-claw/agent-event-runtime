@@ -1,5 +1,7 @@
 # Run the local development system
 
+For a persistent installation, follow the [supervised deployment guide](deployment.md).
+
 The package uses the Node.js standard library, including `node:sqlite`. From the repository root, run the end-to-end demo with a supported Node binary on your PATH.
 
 ```sh

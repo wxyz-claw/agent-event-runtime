@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,6 +42,12 @@ try {
   const executable = join(app,'node_modules','.bin','agent-watch');
   const init = JSON.parse(run(executable,['init',join(dir,'state')],app));
   assert.equal(init.state,'initialized');
+  const service = join(app,'node_modules','.bin','agent-watch-service');
+  const usage = spawnSync(service,[],{cwd:app,env,encoding:'utf8',timeout:10000});
+  assert.match(usage.stderr,/Usage: agent-watch-service/);
+  const idle = spawnSync(executable,['health',join(dir,'state')],{cwd:app,env,encoding:'utf8',timeout:10000});
+  assert.equal(idle.status,1);
+  assert.equal(JSON.parse(idle.stdout).healthy,false);
   const installed = join(app,'node_modules','agent-watch-runtime');
   run(process.execPath,['scripts/check-static.mjs','--package'],installed);
   const input = [
