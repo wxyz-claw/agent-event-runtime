@@ -72,17 +72,17 @@ test('worker collector rejection exits with a static failure and closes role sta
     export async function runWorker() { throw new Error('private collector failure'); }
   `);
   const marker = join(h.root, 'closed.txt');
-  await assert.rejects(run(process.execPath, [cli, 'worker', h.directory], {
+  await assert.rejects(run(process.execPath, ['--no-warnings', cli, 'worker', h.directory], {
     env: {CLOSE_MARKER: marker}, timeout: 5000,
-  }), error => error.stderr.trim() === 'adapter_worker_failed');
+  }), error => error.code === 1 && error.stderr.trim() === 'adapter_worker_failed');
   assert.equal(await (await import('node:fs/promises')).readFile(marker, 'utf8'), 'closed');
 });
 
 test('worker collector that returns before shutdown reports its own static failure', async t => {
   const h = await setup(t, 'export async function runWorker() {}');
-  await assert.rejects(run(process.execPath, [cli, 'worker', h.directory], {
+  await assert.rejects(run(process.execPath, ['--no-warnings', cli, 'worker', h.directory], {
     env: {}, timeout: 5000,
-  }), error => error.stderr.trim() === 'adapter_worker_stopped');
+  }), error => error.code === 1 && error.stderr.trim() === 'adapter_worker_stopped');
 });
 
 test('CLI poll adapter delivers a signed event to its custom inbox handler', async t => {
