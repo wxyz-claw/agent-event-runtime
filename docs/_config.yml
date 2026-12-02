@@ -1,0 +1,13 @@
+title: Agent Watch Runtime
+description: Persistent watches over MCP with signed webhook delivery to a durable inbox.
+plugins:
+  - jekyll-optional-front-matter
+  - jekyll-relative-links
+defaults:
+  - scope:
+      path: ""
+      type: pages
+    values:
+      layout: default
+titles_from_headings:
+  strip_title: false
