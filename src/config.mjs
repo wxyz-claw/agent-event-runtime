@@ -5,9 +5,11 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { changedetectionSource, jsonSource, syntheticSource } from './sources.mjs';
 
-const marker = 'watch-dev.json';
+const marker = 'subscription-dev.json';
+const legacyMarker = 'watch-dev.json';
 const contact = 'receiver.json';
-const format = 'agent-watch-runtime/dev-v1';
+const format = 'agent-event-runtime/dev-v1';
+const legacyFormat = 'agent-watch-runtime/dev-v1';
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const consumerId = 'worker';
 const leaseMs = 5000;
@@ -152,8 +154,16 @@ export function openDevelopment(path) {
   const selected = resolve(path);
   if (!lstatSync(selected).isDirectory()) throw Error('invalid_development_directory');
   const directory = realpathSync(selected);
-  const instance = JSON.parse(readLocal(join(directory, marker), 256));
-  if (instance.format !== format || !uuid.test(instance.namespace)) throw Error('invalid_development_directory');
+  const currentPath = join(directory, marker);
+  const legacyPath = join(directory, legacyMarker);
+  const currentExists = Boolean(lstatSync(currentPath, {throwIfNoEntry: false}));
+  const legacyExists = Boolean(lstatSync(legacyPath, {throwIfNoEntry: false}));
+  if (currentExists === legacyExists) throw Error('invalid_development_directory');
+  const legacy = legacyExists;
+  const instance = JSON.parse(readLocal(legacy ? legacyPath : currentPath, 256));
+  if (instance.format !== (legacy ? legacyFormat : format) || !uuid.test(instance.namespace)) {
+    throw Error('invalid_development_directory');
+  }
   const key = readLocal(join(directory, 'webhook.key'), 32);
   if (key.length !== 32) throw Error('invalid_state_key');
   const keyId = 'dev-' + createHash('sha256').update(key).digest('hex').slice(0, 16);
@@ -173,7 +183,7 @@ export function openDevelopment(path) {
   ]);
   const web = optionalWebSource(directory);
   if (web) sources.set('web', web);
-  return {directory, namespace, consumerId, key, keyId, routes, sources, fixture,
+  return {directory, namespace, consumerId, key, keyId, routes, sources, fixture, legacy,
     runtimeDb: databasePath(directory, 'runtime.sqlite'), inboxDb: databasePath(directory, 'inbox.sqlite'),
     receiverLock: databasePath(directory, 'receiver.lock')};
 }

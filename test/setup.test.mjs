@@ -11,11 +11,11 @@ import { promisify } from 'node:util';
 import { initDevelopment, openDevelopment, claimReceiver, setupFailure } from '../src/config.mjs';
 
 const run = promisify(execFile);
-const cli = fileURLToPath(new URL('../bin/watch.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../bin/subscription.mjs', import.meta.url));
 const demo = fileURLToPath(new URL('../examples/demo.mjs', import.meta.url));
 
 async function development(t) {
-  const root = await mkdtemp(join(tmpdir(), 'watch-setup-test-'));
+  const root = await mkdtemp(join(tmpdir(), 'subscription-setup-test-'));
   t.after(() => rm(root, {recursive: true, force: true}));
   const directory = join(root, 'run');
   initDevelopment(directory);
@@ -64,7 +64,7 @@ test('setup classifies storage failures without including paths or source string
   assert.equal(setupFailure({message}), 'setup_failed');
 });
 
-test('invalid optional web configuration degrades its watch without exposing options', async t => {
+test('invalid optional web configuration degrades its subscription without exposing options', async t => {
   const {root, directory} = await development(t);
   const config = join(directory, 'web-source.json');
   const valid = {baseUrl: 'http://127.0.0.1:39971', watchId: randomUUID()};
@@ -105,7 +105,7 @@ async function mcpTools(directory, calls) {
   });
 }
 
-test('stdio MCP watches a generated web snapshot for readiness and changes', async t => {
+test('stdio MCP subscribes to a generated web snapshot for readiness and changes', async t => {
   const {directory} = await development(t);
   const watchId = randomUUID();
   const apiKey = randomBytes(24).toString('hex');
@@ -149,8 +149,8 @@ test('stdio MCP watches a generated web snapshot for readiness and changes', asy
   const base = {source_id: 'web', consumer_id: 'worker', interval_ms: 20};
   const changeArgs = {...base, request_id: 'changes'};
   const [ready, baseline] = await mcpTools(directory, [
-    ['watch_until', {...base, request_id: 'until', predicate: {path: '/text', contains: 'ready'}}],
-    ['watch_changes', changeArgs],
+    ['subscribe_ready', {...base, request_id: 'until', predicate: {path: '/text', contains: 'ready'}}],
+    ['subscribe_changes', changeArgs],
   ]);
   assert.equal(ready.state, 'ready');
   assert.equal(ready.truth, 'TRUE');
@@ -164,9 +164,9 @@ test('stdio MCP watches a generated web snapshot for readiness and changes', asy
   // returns. Each server drains its in-flight observation at EOF.
   let updated = baseline;
   for (let i = 0; i < 5 && !updated.sequence; i++) {
-    [updated] = await mcpTools(directory, [['watch_changes', changeArgs]]);
+    [updated] = await mcpTools(directory, [['subscribe_changes', changeArgs]]);
   }
-  assert.equal(updated.watch_id, baseline.watch_id);
+  assert.equal(updated.subscription_id, baseline.subscription_id);
   assert.equal(updated.sequence, 1);
   assert.ok(paths.includes('/difference/' + first + '/' + (first + 1) + '?format=text'));
   assert.ok(!JSON.stringify([ready, updated]).includes(apiKey));
@@ -257,13 +257,13 @@ test('simultaneous receiver starts elect one owner and a crashed owner can be re
   }
 });
 
-test('normal CLI creates a watch, disconnects, resumes headlessly and processes its push', async () => {
+test('normal CLI creates a subscription, disconnects, resumes headlessly and processes its push', async () => {
   const {stdout} = await run(process.execPath, [demo], {env: {}, timeout: 20000, maxBuffer: 4096});
   const result = JSON.parse(stdout);
   assert.equal(result.accepted, 1);
   assert.equal(result.processed, 1);
   assert.equal(result.sequence, 1);
-  assert.match(result.watch_id, /^[a-f0-9-]{36}$/);
+  assert.match(result.subscription_id, /^[a-f0-9-]{36}$/);
   assert.match(result.event_id, /^[a-f0-9-]{36}$/);
-  assert.deepEqual(Object.keys(result).sort(), ['accepted', 'event_id', 'processed', 'sequence', 'watch_id']);
+  assert.deepEqual(Object.keys(result).sort(), ['accepted', 'event_id', 'processed', 'sequence', 'subscription_id']);
 });

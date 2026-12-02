@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { openDevelopment, setupFailure } from '../src/config.mjs';
-import { WatchStore } from '../src/store.mjs';
+import { SubscriptionStore } from '../src/store.mjs';
 import { Inbox } from '../src/delivery.mjs';
 
-const executable = fileURLToPath(new URL('../bin/watch.mjs', import.meta.url));
+const executable = fileURLToPath(new URL('../bin/subscription.mjs', import.meta.url));
 let stage = 'initialize';
 
 function start(command, directory, children) {
@@ -41,7 +41,7 @@ function start(command, directory, children) {
 }
 
 async function demo() {
-  const temporary = await mkdtemp(join(tmpdir(), 'agent-watch-demo-'));
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-subscription-demo-'));
   const directory = join(temporary, 'state');
   const children = new Set();
   const stop = () => { for (const child of children) child.kill('SIGKILL'); };
@@ -60,9 +60,9 @@ async function demo() {
       protocolVersion: '2025-11-25', clientInfo: {name: 'fixture-client', version: '1'}, capabilities: {},
     }});
     assert.equal((await client.read()).result.protocolVersion, '2025-11-25');
-    stage = 'call_watch_until';
+    stage = 'call_subscribe_ready';
     client.send({method: 'notifications/initialized'});
-    client.send({id: 2, method: 'tools/call', params: {name: 'watch_until', arguments: {
+    client.send({id: 2, method: 'tools/call', params: {name: 'subscribe_ready', arguments: {
       request_id: 'demo', source_id: 'json', consumer_id: 'worker', interval_ms: 40,
       predicate: {path: '/phase', equals: 'ready'},
     }}});
@@ -98,7 +98,7 @@ async function demo() {
     stage = 'await_job';
     const completed = await receiver.read();
     assert.equal(completed.state, 'done');
-    assert.equal(completed.watch_id, before.watch_id);
+    assert.equal(completed.subscription_id, before.subscription_id);
     assert.equal(completed.sequence, 1);
     stage = 'stop_workers';
     worker.child.kill('SIGTERM');
@@ -107,20 +107,20 @@ async function demo() {
     assert.equal(await receiver.exited, 0);
 
     stage = 'verify_databases';
-    const store = new WatchStore(dev.runtimeDb);
+    const store = new SubscriptionStore(dev.runtimeDb);
     try {
-      const status = store.get(before.watch_id);
+      const status = store.get(before.subscription_id);
       assert.equal(status.state, 'ready');
       assert.deepEqual(status.delivery, {pending: 0, running: 0, accepted: 1, dead: 0});
     } finally { store.close(); }
     const inbox = new Inbox(dev.inboxDb);
     try {
       const receipt = inbox.status(dev.consumerId, completed.event_id);
-      assert.equal(receipt.watch_id, before.watch_id);
+      assert.equal(receipt.subscription_id, before.subscription_id);
       assert.equal(receipt.state, 'done');
       assert.equal(inbox.summary(dev.consumerId).done, 1);
     } finally { inbox.close(); }
-    return {watch_id: before.watch_id, event_id: completed.event_id, sequence: 1,
+    return {subscription_id: before.subscription_id, event_id: completed.event_id, sequence: 1,
       accepted: 1, processed: 1};
   } finally {
     clearTimeout(timeout);

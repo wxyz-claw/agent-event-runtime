@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WatchRuntime } from '../src/runtime.mjs';
-import { WatchStore } from '../src/store.mjs';
+import { SubscriptionRuntime } from '../src/runtime.mjs';
+import { SubscriptionStore } from '../src/store.mjs';
 import { Inbox } from '../src/delivery.mjs';
 import { sealEvent } from '../src/sdk.mjs';
 
@@ -23,8 +23,8 @@ async function environment(t, {store:storeOptions = {}, runtime:runtimeOptions =
   const routes = new Map([['worker',{}]]);
   let store, runtime;
   const open = () => {
-    store = new WatchStore(database,storeOptions);
-    runtime = new WatchRuntime({store,sources,routes,now:() => time,intervalMs:20,...runtimeOptions});
+    store = new SubscriptionStore(database,storeOptions);
+    runtime = new SubscriptionRuntime({store,sources,routes,now:() => time,intervalMs:20,...runtimeOptions});
   };
   open();
   t.after(async () => { await runtime.stop(); store.close(); await rm(dir,{recursive:true,force:true}); });
@@ -49,32 +49,32 @@ function exhaust(h) {
 }
 
 test('retention lets a long-lived emitted watch outgrow the per-watch event limit', async t => {
-  const h = await environment(t,{store:{maxEventsPerWatch:4},runtime:{retentionMs:1000}});
-  const {watch_id} = await h.rt.create('emitted',request);
+  const h = await environment(t,{store:{maxEventsPerSubscription:4},runtime:{retentionMs:1000}});
+  const {subscription_id} = await h.rt.create('emitted',request);
   for (let n = 1; n <= 12; n++) {
-    assert.equal(h.rt.ingest('source',watch_id,occurrence('occurrence-'+n,n)).state,'active',`occurrence ${n}`);
+    assert.equal(h.rt.ingest('source',subscription_id,occurrence('occurrence-'+n,n)).state,'active',`occurrence ${n}`);
     assert.ok(settle(h));
     h.rt.prune();
     h.advance(1000);
   }
-  const status = h.rt.get(watch_id);
+  const status = h.rt.get(subscription_id);
   assert.equal(status.sequence,12);
   assert.equal(status.pruned_through,11);
   assert.equal(status.retained_events,1);
-  const page = h.rt.history(watch_id);
+  const page = h.rt.history(subscription_id);
   assert.deepEqual(page.events.map(e => e.sequence),[12]);
   assert.equal(page.pruned_through,11);
   // Deduplication outlives pruned history.
-  h.rt.ingest('source',watch_id,occurrence('occurrence-3',3));
-  assert.equal(h.rt.get(watch_id).sequence,12);
+  h.rt.ingest('source',subscription_id,occurrence('occurrence-3',3));
+  assert.equal(h.rt.get(subscription_id).sequence,12);
 });
 
 test('without settled delivery the retained-event limit still ends the watch', async t => {
-  const h = await environment(t,{store:{maxEventsPerWatch:3},runtime:{retentionMs:0}});
-  const {watch_id} = await h.rt.create('emitted',request);
-  for (let n = 1; n <= 3; n++) h.rt.ingest('source',watch_id,occurrence('o-'+n,n));
+  const h = await environment(t,{store:{maxEventsPerSubscription:3},runtime:{retentionMs:0}});
+  const {subscription_id} = await h.rt.create('emitted',request);
+  for (let n = 1; n <= 3; n++) h.rt.ingest('source',subscription_id,occurrence('o-'+n,n));
   h.rt.prune();
-  const status = h.rt.get(watch_id);
+  const status = h.rt.get(subscription_id);
   assert.equal(status.state,'error');
   assert.equal(status.code,'capacity');
   assert.equal(status.retained_events,3);
@@ -83,59 +83,59 @@ test('without settled delivery the retained-event limit still ends the watch', a
 
 test('pruning keeps pending, dead and recent events and their order', async t => {
   const h = await environment(t,{store:{maxAttempts:1},runtime:{retentionMs:DAY}});
-  const {watch_id} = await h.rt.create('emitted',request);
-  for (let n = 1; n <= 3; n++) h.rt.ingest('source',watch_id,occurrence('o-'+n,n));
+  const {subscription_id} = await h.rt.create('emitted',request);
+  for (let n = 1; n <= 3; n++) h.rt.ingest('source',subscription_id,occurrence('o-'+n,n));
   settle(h);
   settle(h,'http_rejected');
   h.advance(DAY);
-  assert.deepEqual(h.rt.prune(),{watches:0,events:1});
-  const status = h.rt.get(watch_id);
+  assert.deepEqual(h.rt.prune(),{subscriptions:0,events:1});
+  const status = h.rt.get(subscription_id);
   assert.equal(status.retained_events,2);
   assert.equal(status.dead_letter.sequence,2);
   assert.equal(status.delivery_head.sequence,2);
   assert.equal(h.store.claimDelivery(h.now()),null);
-  assert.deepEqual(h.rt.history(watch_id).events.map(e => e.sequence),[2,3]);
+  assert.deepEqual(h.rt.history(subscription_id).events.map(e => e.sequence),[2,3]);
 });
 
 test('a finished watch is removed only after every delivery settled and the retention period passed', async t => {
   const h = await environment(t,{store:{maxAttempts:1},runtime:{retentionMs:DAY}});
   const done = await h.rt.create('emitted',request);
   const stuck = await h.rt.create('emitted',{...request,request_id:'stuck'});
-  h.rt.ingest('source',done.watch_id,occurrence('a',1));
-  h.rt.ingest('source',stuck.watch_id,occurrence('b',1));
-  h.rt.cancel(done.watch_id);
-  h.rt.cancel(stuck.watch_id);
+  h.rt.ingest('source',done.subscription_id,occurrence('a',1));
+  h.rt.ingest('source',stuck.subscription_id,occurrence('b',1));
+  h.rt.cancel(done.subscription_id);
+  h.rt.cancel(stuck.subscription_id);
   let claim;
   while ((claim = h.store.claimDelivery(h.now()))) {
-    const accepted = claim.watch_id === done.watch_id;
+    const accepted = claim.subscription_id === done.subscription_id;
     h.store.finishDelivery(claim,{accepted,code:accepted ? 'accepted' : 'http_rejected',now:h.now()});
   }
-  assert.equal(h.rt.get(done.watch_id).delivery.accepted,2);
+  assert.equal(h.rt.get(done.subscription_id).delivery.accepted,2);
   h.advance(DAY - 1);
-  assert.deepEqual(h.rt.prune(),{watches:0,events:0});
+  assert.deepEqual(h.rt.prune(),{subscriptions:0,events:0});
   h.advance(1);
   // The first watch is gone. The second keeps its undelivered events.
-  assert.deepEqual(h.rt.prune(),{watches:1,events:2});
-  assert.throws(() => h.rt.get(done.watch_id),/watch_not_found/);
-  assert.equal(h.rt.get(stuck.watch_id).retained_events,2);
+  assert.deepEqual(h.rt.prune(),{subscriptions:1,events:2});
+  assert.throws(() => h.rt.get(done.subscription_id),/subscription_not_found/);
+  assert.equal(h.rt.get(stuck.subscription_id).retained_events,2);
   // Its request identity is released, so the same request creates a fresh watch.
   const again = await h.rt.create('emitted',request);
-  assert.notEqual(again.watch_id,done.watch_id);
+  assert.notEqual(again.subscription_id,done.subscription_id);
 });
 
 test('redrive returns a dead letter to the queue and releases the events behind it', async t => {
   const h = await environment(t,{store:{maxAttempts:2,baseDelayMs:1,maxDelayMs:1}});
-  const {watch_id} = await h.rt.create('emitted',request);
-  h.rt.ingest('source',watch_id,occurrence('first',1));
-  h.rt.ingest('source',watch_id,occurrence('second',2));
+  const {subscription_id} = await h.rt.create('emitted',request);
+  h.rt.ingest('source',subscription_id,occurrence('first',1));
+  h.rt.ingest('source',subscription_id,occurrence('second',2));
   exhaust(h);
-  let status = h.rt.get(watch_id);
+  let status = h.rt.get(subscription_id);
   assert.equal(status.delivery.dead,1);
   assert.equal(status.delivery.pending,1);
   const dead = status.dead_letter.event_id;
-  assert.throws(() => h.rt.redrive(watch_id,{event_id:randomUUID()}),/not_dead_letter/);
-  assert.throws(() => h.rt.redrive('missing-watch'),/watch_not_found/);
-  const redriven = h.rt.redrive(watch_id,{event_id:dead});
+  assert.throws(() => h.rt.redrive(subscription_id,{event_id:randomUUID()}),/not_dead_letter/);
+  assert.throws(() => h.rt.redrive('missing-watch'),/subscription_not_found/);
+  const redriven = h.rt.redrive(subscription_id,{event_id:dead});
   assert.equal(redriven.redriven,1);
   assert.equal(redriven.status.dead_letter,null);
   assert.equal(redriven.status.delivery_head.code,'operator_redriven');
@@ -145,58 +145,58 @@ test('redrive returns a dead letter to the queue and releases the events behind 
   assert.equal(claim.attempt,1);
   h.store.finishDelivery(claim,{accepted:true,code:'accepted',now:h.now()});
   assert.equal(settle(h).sequence,2);
-  status = h.rt.get(watch_id);
+  status = h.rt.get(subscription_id);
   assert.equal(status.delivery.accepted,2);
-  assert.equal(h.rt.redrive(watch_id).redriven,0);
+  assert.equal(h.rt.redrive(subscription_id).redriven,0);
 });
 
 test('the runtime pulse prunes on its interval and retention can be disabled', async t => {
   const h = await environment(t,{runtime:{retentionMs:10,pruneIntervalMs:1000}});
-  const {watch_id} = await h.rt.create('emitted',request);
-  h.rt.ingest('source',watch_id,occurrence('a',1));
+  const {subscription_id} = await h.rt.create('emitted',request);
+  h.rt.ingest('source',subscription_id,occurrence('a',1));
   settle(h);
   h.advance(10);
   await h.rt.tick();
-  assert.equal(h.rt.get(watch_id).pruned_through,1);
-  h.rt.ingest('source',watch_id,occurrence('b',2));
+  assert.equal(h.rt.get(subscription_id).pruned_through,1);
+  h.rt.ingest('source',subscription_id,occurrence('b',2));
   settle(h);
   h.advance(10);
   await h.rt.tick();
-  assert.equal(h.rt.get(watch_id).pruned_through,1, 'next pass waits for the prune interval');
+  assert.equal(h.rt.get(subscription_id).pruned_through,1, 'next pass waits for the prune interval');
   h.advance(1000);
   await h.rt.tick();
-  assert.equal(h.rt.get(watch_id).pruned_through,2);
+  assert.equal(h.rt.get(subscription_id).pruned_through,2);
 
   const off = await environment(t,{runtime:{retentionMs:null}});
   const kept = await off.rt.create('emitted',request);
-  off.rt.ingest('source',kept.watch_id,occurrence('a',1));
+  off.rt.ingest('source',kept.subscription_id,occurrence('a',1));
   settle(off);
   off.advance(10 * DAY);
   await off.rt.tick();
-  assert.deepEqual(off.rt.prune(),{watches:0,events:0});
-  assert.equal(off.rt.get(kept.watch_id).retained_events,1);
-  assert.throws(() => new WatchRuntime({store:off.store,sources:new Map(),routes:new Map(),retentionMs:-1}),/invalid_request/);
+  assert.deepEqual(off.rt.prune(),{subscriptions:0,events:0});
+  assert.equal(off.rt.get(kept.subscription_id).retained_events,1);
+  assert.throws(() => new SubscriptionRuntime({store:off.store,sources:new Map(),routes:new Map(),retentionMs:-1}),/invalid_request/);
 });
 
 test('a v4 store upgrades with settled history and finished watches starting their retention clock', async t => {
   const h = await environment(t,{runtime:{retentionMs:0}});
-  const {watch_id} = await h.rt.create('emitted',request);
-  h.rt.ingest('source',watch_id,occurrence('a',1));
+  const {subscription_id} = await h.rt.create('emitted',request);
+  h.rt.ingest('source',subscription_id,occurrence('a',1));
   settle(h);
-  h.rt.cancel(watch_id);
+  h.rt.cancel(subscription_id);
   settle(h);
   h.store.db.exec(`DROP INDEX delivery_settled; DROP INDEX watch_ended; ALTER TABLE outbox DROP COLUMN settled_ms;
     ALTER TABLE watches DROP COLUMN ended_ms; ALTER TABLE watches DROP COLUMN pruned_through; PRAGMA user_version=4;`);
   const before = Date.now();
   await h.reopen();
   assert.equal(h.store.one('PRAGMA user_version').user_version,5);
-  const row = h.store.one('SELECT ended_ms FROM watches WHERE watch_id=?',watch_id);
+  const row = h.store.one('SELECT ended_ms FROM watches WHERE watch_id=?',subscription_id);
   assert.ok(row.ended_ms >= before);
   assert.ok(h.store.one("SELECT settled_ms FROM outbox WHERE state='accepted'").settled_ms >= before);
   assert.equal(h.store.one("SELECT COUNT(*) AS n FROM outbox WHERE state!='accepted' AND settled_ms IS NOT NULL").n,0);
   // The clock starts at upgrade time, so the fixture's earlier clock keeps everything.
-  assert.deepEqual(h.rt.prune(),{watches:0,events:0});
-  assert.deepEqual(h.store.prune(Date.now() + 1,0),{watches:1,events:2});
+  assert.deepEqual(h.rt.prune(),{subscriptions:0,events:0});
+  assert.deepEqual(h.store.prune(Date.now() + 1,0),{subscriptions:1,events:2});
 });
 
 function inboxWorkspace(t) {
@@ -208,7 +208,7 @@ function inboxWorkspace(t) {
 }
 
 const CONSUMER = 'worker';
-const watchEvent = (watch_id,sequence) => sealEvent({version:1,event_id:randomUUID(),watch_id,sequence,
+const watchEvent = (subscription_id,sequence) => sealEvent({version:2,event_id:randomUUID(),subscription_id,sequence,
   kind:'emitted',observed_at:1000,evidence:{}});
 const body = event => Buffer.from(JSON.stringify(event));
 

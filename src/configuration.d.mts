@@ -1,6 +1,6 @@
 import type { Predicate } from './sdk.mjs';
 
-export type WatchMode = 'until' | 'changes' | 'emitted';
+export type SubscriptionMode = 'until' | 'changes' | 'emitted';
 export interface DeliveryConfig {
   readonly enabled: boolean;
 }
@@ -21,15 +21,15 @@ interface Controls {
   readonly delivery: DeliveryConfig;
 }
 
-export type WatchConfig = Identity & Selection & Partial<Controls>;
-export type NormalizedWatchConfig = Identity & Selection & Controls;
+export type SubscriptionConfig = Identity & Selection & Partial<Controls>;
+export type NormalizedSubscriptionConfig = Identity & Selection & Controls;
 
 type Editable = Controls & { readonly predicate: Readonly<Predicate> };
 type WithAtLeastOne<T> = {
   [K in keyof T]: Pick<T, K> & Partial<Omit<T, K>>
 }[keyof T];
 
-export type WatchPatch = { readonly version: 1 } & WithAtLeastOne<Editable>;
+export type SubscriptionPatch = { readonly version: 1 } & WithAtLeastOne<Editable>;
 
 export type ConfigSummary = Identity & Controls & { readonly config_digest: string } & (
   | { readonly mode: 'until'; readonly predicate_digest: string }
@@ -37,8 +37,8 @@ export type ConfigSummary = Identity & Controls & { readonly config_digest: stri
 );
 
 /** Returns a detached, deeply frozen configuration with all runtime defaults applied. */
-export function normalizeConfig(raw: unknown, defaultInterval?: number): NormalizedWatchConfig;
+export function normalizeConfig(raw: unknown, defaultInterval?: number): NormalizedSubscriptionConfig;
 /** Retains exactly the requested edits. A null deadline clears the absolute deadline. */
-export function normalizePatch(raw: unknown): WatchPatch;
+export function normalizePatch(raw: unknown): SubscriptionPatch;
 /** Returns public control metadata and canonical digests. */
 export function configSummary(config: unknown): ConfigSummary;

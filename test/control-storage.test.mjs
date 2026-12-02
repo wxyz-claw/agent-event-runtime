@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { WatchRuntime } from '../src/runtime.mjs';
-import { WatchStore } from '../src/store.mjs';
+import { SubscriptionRuntime } from '../src/runtime.mjs';
+import { SubscriptionStore } from '../src/store.mjs';
 
 function databaseFile(t) {
   const dir = mkdtempSync(join(tmpdir(), 'watch-control-storage-'));
@@ -21,7 +21,7 @@ function databaseFile(t) {
     open(options) {
       store?.close();
       store = undefined;
-      store = new WatchStore(path, options);
+      store = new SubscriptionStore(path, options);
       return store;
     },
   };
@@ -90,7 +90,7 @@ test('opening a v3 store preserves a pending retry and the original watch across
   let store = file.open(options);
   let now = 2000;
   let reads = 0;
-  const runtime = new WatchRuntime({
+  const runtime = new SubscriptionRuntime({
     store, now: () => now, sources: new Map([['sample', () => { reads++; }]]), routes: new Map([['worker', {}]]),
   });
   const legacy = { source_id: 'sample', consumer_id: 'worker', request_id: 'initial', interval_ms: 250 };
@@ -136,7 +136,7 @@ function enqueue(store, requestId, now) {
   const result = store.create({
     mode: 'emitted', source_id: 'sample', consumer_id: 'worker', request_id: requestId, interval_ms: 1000, deadline_ms: null,
   }, now, false);
-  return store.cancel(result.watch_id, now).delivery_head.event_id;
+  return store.cancel(result.subscription_id, now).delivery_head.event_id;
 }
 
 // The first eight hex digits encode the leading unsigned, big-endian 32-bit integer.
@@ -156,7 +156,7 @@ test('jitter is selected on each event’s first claim and survives process defa
   assert.equal(first.event_id, firstId);
   assert.ok(store.finishDelivery(first, { accepted: false, code: 'transport_error', now }));
   const firstDue = now + 100 + expectedJitter(firstId, 1, 300);
-  assert.equal(store.get(first.watch_id).delivery_head.next_ms, firstDue);
+  assert.equal(store.get(first.subscription_id).delivery_head.next_ms, firstDue);
 
   // Enqueue under the first sender, then claim under a sender with the default of zero jitter.
   const secondId = enqueue(store, 'second', now);
@@ -164,7 +164,7 @@ test('jitter is selected on each event’s first claim and survives process defa
   const second = store.claimDelivery(now);
   assert.equal(second.event_id, secondId);
   assert.ok(store.finishDelivery(second, { accepted: false, code: 'transport_error', now }));
-  assert.equal(store.get(second.watch_id).delivery_head.next_ms, now + 4);
+  assert.equal(store.get(second.subscription_id).delivery_head.next_ms, now + 4);
   const secondRetry = store.claimDelivery(now + 4);
   assert.ok(store.finishDelivery(secondRetry, { accepted: true, code: 'accepted', now: now + 4 }));
   assert.equal(store.claimDelivery(firstDue - 1), null);
@@ -182,7 +182,7 @@ test('jitter is selected on each event’s first claim and survives process defa
       accepted: false, code: hint ? 'rate_limited' : 'transport_error', retryAfterMs: hint, now,
     }));
     now += delay;
-    const head = store.get(first.watch_id).delivery_head;
+    const head = store.get(first.subscription_id).delivery_head;
     assert.deepEqual([head.next_ms, head.max_attempts, head.state], [now, 8, 'pending']);
     assert.equal(store.claimDelivery(now - 1), null);
   }
@@ -190,7 +190,7 @@ test('jitter is selected on each event’s first claim and survives process defa
 
 test('retry jitter accepts only safe integer milliseconds from zero through sixty thousand', () => {
   for (const retryJitterMs of [-1, 60_001, 0.5, Infinity, NaN, null, '1']) {
-    assert.throws(() => new WatchStore(':memory:', { retryJitterMs }), /invalid_request/);
+    assert.throws(() => new SubscriptionStore(':memory:', { retryJitterMs }), /invalid_request/);
   }
-  for (const retryJitterMs of [0, 60_000]) new WatchStore(':memory:', { retryJitterMs }).close();
+  for (const retryJitterMs of [0, 60_000]) new SubscriptionStore(':memory:', { retryJitterMs }).close();
 });

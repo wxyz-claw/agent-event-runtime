@@ -3,5 +3,6 @@ node_modules/
 *.sqlite
 *.sqlite-*
 *.key
+subscription-dev/
 watch-dev/
 .DS_Store

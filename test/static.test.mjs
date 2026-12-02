@@ -8,7 +8,7 @@ import test from 'node:test';
 import { checkQualityGate, checkStatic } from '../scripts/check-static.mjs';
 
 function workspace(t) {
-  const directory = mkdtempSync(join(tmpdir(), 'watch-static-'));
+  const directory = mkdtempSync(join(tmpdir(), 'subscription-static-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -16,7 +16,7 @@ function workspace(t) {
 function fixture(directory) {
   mkdirSync(join(directory, 'src'), { recursive: true });
   const pkg = {
-    name: 'generated-watch-fixture', version: '1.0.0', private: true, license: 'MIT', type: 'module',
+    name: 'generated-subscription-fixture', version: '1.0.0', private: true, license: 'MIT', type: 'module',
     files: ['src/demo.mjs'], bin: { demo: 'src/demo.mjs' }, exports: { '.': './src/demo.mjs' },
   };
   writeFileSync(join(directory, 'package.json'), JSON.stringify(pkg));
@@ -115,7 +115,7 @@ test('quality gate requires the success result of every named prerequisite', () 
   }
   const script = fileURLToPath(new URL('../scripts/check-static.mjs', import.meta.url));
   for (const [raw, status] of [[JSON.stringify(jobs), 0], ['{}', 1], ['{', 1]]) {
-    const cli = spawnSync(process.execPath, [script, '--quality-gate'], { env: { WATCH_CI_RESULTS: raw } });
+    const cli = spawnSync(process.execPath, [script, '--quality-gate'], { env: { EVENT_RUNTIME_CI_RESULTS: raw } });
     assert.equal(cli.status, status);
   }
 });

@@ -1,8 +1,8 @@
-# Agent Watch Runtime
+# Agent Event Runtime
 
-Create a watch over MCP, close the client and let a worker deliver the result. A watch can wait for an existing condition, compare successive observations or forward a discrete source event. The worker commits each event and its pending delivery together in SQLite. A signed webhook wakes an agent's durable inbox.
+Subscribe over MCP to a condition becoming true, a change in observed data, or a discrete source event. The call returns a subscription ID. The client can disconnect while the worker continues collecting and delivering events. The worker commits each event and its pending delivery together in SQLite. A signed webhook wakes an agent's durable inbox.
 
-[Introduction, quickstart, and documentation](https://wxyz-claw.github.io/agent-watch-runtime/)
+[Introduction, quickstart, and documentation](https://wxyz-claw.github.io/agent-event-runtime/)
 
 ## Try it
 
@@ -14,35 +14,35 @@ npm run check:node
 npm run demo
 ```
 
-The demo creates a watch over MCP stdio and closes the client while the condition is false. A separate worker observes a generated JSON fixture becoming ready. The loopback receiver commits the event, runs its queued job and reports `"accepted":1,"processed":1`. Each run uses fresh state, a generated key and an OS-assigned port. [Run the processes separately](docs/setup.md)
+The demo creates a subscription over MCP stdio and closes the client while the condition is false. A separate worker observes a generated JSON fixture becoming ready. The loopback receiver commits the event, runs its queued job and reports `"accepted":1,"processed":1`. Each run uses fresh state, a generated key and an OS-assigned port. [Run the processes separately](docs/setup.md)
 
 ## Run it as a service
 
-From a checkout you intend to keep, install the background worker and signed inbox receiver under your own account. macOS uses launchd. Linux uses a systemd user manager. The MCP client launches its stdio server separately and can disconnect while a watch is pending.
+From a checkout you intend to keep, install the background worker and signed inbox receiver under your own account. macOS uses launchd. Linux uses a systemd user manager. The MCP client launches its stdio server separately and can disconnect while a subscription is pending.
 
 ```sh
-node bin/service.mjs install
-node bin/service.mjs status
-node bin/service.mjs mcp-config
+node bin/subscription-service.mjs install
+node bin/subscription-service.mjs status
+node bin/subscription-service.mjs mcp-config
 ```
 
-Copy the printed server entry into your MCP client. The service manager restarts failed processes and reopens the same watches and inbox. [Deployment, upgrades and recovery](docs/deployment.md) · [Connecting a source or inbox handler](docs/adapters.md)
+Copy the printed server entry into your MCP client. The service manager restarts failed processes and reopens the same subscriptions and inbox. [Deployment, upgrades and recovery](docs/deployment.md) · [Connecting a source or inbox handler](docs/adapters.md)
 
-## Choose a watch
+## Choose a subscription
 
 | Tool | Use it when | First reliable observation |
 | --- | --- | --- |
-| `watch_until` | An agent needs to wake when a durable condition is true | Evaluate immediately. A match emits `ready` even when the condition already holds. |
-| `watch_changes` | An agent needs observable changes in a JSON value or retained text | Save a baseline. Emit a bounded structural diff on the next distinct reliable observation. |
-| `watch_emitted` | A source supplies occurrences with stable identities | Emit the occurrence. A replay with the same identity and content is deduplicated. |
+| `subscribe_ready` | An agent needs to wake when a durable condition is true | Evaluate immediately. A match emits `ready` even when the condition already holds. |
+| `subscribe_changes` | An agent needs observable changes in a JSON value or retained text | Save a baseline. Emit a bounded structural diff on the next distinct reliable observation. |
+| `subscribe_events` | A source supplies occurrences with stable identities | Emit the occurrence. A replay with the same identity and content is deduplicated. |
 
-Collection can be scheduled or driven by a trusted in-process upstream source. Incomplete evidence produces `UNKNOWN`. Delivery retries carry the immutable event ID and digest across process restarts and webhook configuration changes. Receiver acceptance, asynchronous processing and any downstream effect are separate operations. [Public contract and wire format](docs/contract.md)
+Collection can be scheduled or driven by a trusted in-process upstream source. Incomplete evidence produces `UNKNOWN`. Delivery retries carry the immutable event ID and digest across process restarts and webhook configuration changes. See the [status glossary](docs/contract.md#status-glossary) for the difference between `accepted`, `done`, and `completed`. [Public contract and wire format](docs/contract.md)
 
-The `create_watch` tool takes a versioned configuration. Preview its predicate against a sample or the watch’s committed evidence, pause or resume collection, edit the configuration, or request a durable manual check. A per-watch delivery hold keeps committed events in their original order. [Watch controls](docs/controls.md)
+The `create_subscription` tool takes a versioned configuration. Preview its predicate against a sample or the subscription’s committed evidence, pause or resume collection, edit the configuration, or request a durable manual check. A per-subscription delivery hold keeps committed events in their original order. [Subscription controls](docs/controls.md)
 
 ## Integrate
 
-Import `WatchStore`, `WatchRuntime` and `Inbox` from `agent-watch-runtime`. The `agent-watch-runtime/sdk` entry point supplies the contract validators, canonical digest, JSON comparison and TypeScript declarations. The source registry accepts operator-configured adapters. The changedetection.io bridge reads retained snapshots through its documented v1 API. [Source interfaces and limits](docs/sources.md)
+Import `SubscriptionStore`, `SubscriptionRuntime` and `Inbox` from `agent-event-runtime`. The `agent-event-runtime/sdk` entry point supplies the contract validators, canonical digest, JSON comparison and TypeScript declarations. The source registry accepts operator-configured adapters. The changedetection.io bridge reads retained snapshots through its documented v1 API. [Source interfaces and limits](docs/sources.md)
 
 ```sh
 npm run test:contract
@@ -53,3 +53,15 @@ npm run check:package
 The package check builds the tarball, compares every member with the manifest, installs it offline into a fresh consumer project and runs the installed CLI and demo. [Implementation and verification ledger](docs/work-ledger.md)
 
 The project uses the [MIT license](LICENSE).
+
+## Upgrade from Agent Watch Runtime
+
+Version 0.2 uses the `agent-event-runtime` package and the `agent-subscription` CLI. Install the package from the [public checkout](docs/setup.md#install-a-pinned-public-checkout).
+
+| Previous name | Current name |
+| --- | --- |
+| `watch_until`, `watch_changes`, `watch_emitted` | `subscribe_ready`, `subscribe_changes`, `subscribe_events` |
+| `get_watch`, `cancel_watch`, `list_watches` | `get_subscription`, `cancel_subscription`, `list_subscriptions` |
+| `watch_id`, `WatchRuntime`, `WatchStore` | `subscription_id`, `SubscriptionRuntime`, `SubscriptionStore` |
+
+Update MCP clients to use the [current tool schemas](docs/contract.md#control-interface). Upgrade independently managed receivers before their senders. Existing events retain their original signed bytes. New events use the v2 envelope. For the paired local services, use the same name and state directory when reinstalling from the new checkout. [Upgrade instructions](docs/deployment.md)

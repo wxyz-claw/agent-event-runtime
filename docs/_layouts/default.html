@@ -4,22 +4,22 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
-    <title>{% if page.home %}Agent Watch Runtime{% elsif page.title %}{{ page.title | escape }} · Agent Watch Runtime{% else %}Agent Watch Runtime{% endif %}</title>
-    <meta name="description" content="{% if page.home %}Create durable watches for MCP agents. Observe sources in the background, persist events in SQLite, and deliver them to a signed webhook inbox.{% elsif page.description %}{{ page.description | escape }}{% else %}{{ page.title | default: 'Documentation' | escape }} for Agent Watch Runtime, a durable watch and event delivery runtime for agents.{% endif %}">
+    <title>{% if page.home %}Agent Event Runtime{% elsif page.title %}{{ page.title | escape }} · Agent Event Runtime{% else %}Agent Event Runtime{% endif %}</title>
+    <meta name="description" content="{% if page.home %}Create durable subscriptions for MCP agents. Observe sources in the background, persist events in SQLite, and deliver them to a signed webhook inbox.{% elsif page.description %}{{ page.description | escape }}{% else %}{{ page.title | default: 'Documentation' | escape }} for Agent Event Runtime, a durable subscription and event delivery runtime for agents.{% endif %}">
     <link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header">
       <div class="header-inner">
-        <a class="brand" href="{{ '/' | relative_url }}" aria-label="Agent Watch Runtime home">
+        <a class="brand" href="{{ '/' | relative_url }}" aria-label="Agent Event Runtime home">
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-          <span>Agent Watch <span class="brand-light">Runtime</span></span>
+          <span>Agent Event <span class="brand-light">Runtime</span></span>
         </a>
         <nav class="top-nav" aria-label="Primary navigation">
           <a href="{{ '/' | relative_url }}"{% if page.home %} aria-current="page"{% endif %}>Overview</a>
           <a href="{{ '/setup.html' | relative_url }}"{% if page.url == '/setup.html' %} aria-current="page"{% endif %}>Guides</a>
-          <a href="https://github.com/wxyz-claw/agent-watch-runtime">GitHub <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/wxyz-claw/agent-event-runtime">GitHub <span aria-hidden="true">↗</span></a>
         </nav>
       </div>
     </header>
@@ -49,7 +49,7 @@
     {% endif %}
 
     <footer class="site-footer">
-      <div class="footer-inner"><span>Agent Watch Runtime</span><span>Open source · MIT License</span></div>
+      <div class="footer-inner"><span>Agent Event Runtime</span><span>Open source · MIT License</span></div>
     </footer>
   </body>
 </html>

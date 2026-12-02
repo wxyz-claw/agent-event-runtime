@@ -4,9 +4,9 @@
 - title: Deployment and recovery
   path: /deployment.html
   description: Install the worker and receiver on macOS or Linux and check their health.
-- title: Watch controls
+- title: Subscription controls
   path: /controls.html
-  description: Preview a predicate, change a watch, or request a check.
+  description: Preview a predicate, change a subscription, or request a check.
 - title: Operator adapters
   path: /adapters.html
   description: Register your own source or connect an inbox handler to your agent.

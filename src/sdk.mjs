@@ -368,17 +368,21 @@ function freezeTree(value) {
   return value;
 }
 
-const eventFields = ['version', 'event_id', 'watch_id', 'sequence', 'kind', 'observed_at', 'evidence'];
+const eventFields = ['version', 'event_id', 'watch_id', 'subscription_id', 'sequence', 'kind', 'observed_at', 'evidence'];
 
 function eventValue(raw, sealed) {
   const code = 'invalid_event';
-  fields(raw, sealed ? [...eventFields, 'digest'] : eventFields, [], code);
-  if (raw.version !== 1 || !isId(raw.event_id) || !isId(raw.watch_id) || !count(raw.sequence)
+  if (!isRecord(raw) || !isDataField(raw, 'version')) reject(code);
+  const version = Object.getOwnPropertyDescriptor(raw, 'version').value;
+  const idField = version === 1 ? 'watch_id' : 'subscription_id';
+  const required = eventFields.filter(field => field !== (idField === 'watch_id' ? 'subscription_id' : 'watch_id'));
+  fields(raw, sealed ? [...required, 'digest'] : required, [], code);
+  if (![1, 2].includes(version) || !isId(raw.event_id) || !isId(raw[idField]) || !count(raw.sequence)
       || raw.sequence < 1 || !kinds.has(raw.kind) || !count(raw.observed_at)) reject(code);
   const event = {
-    version: 1,
+    version,
     event_id: raw.event_id,
-    watch_id: raw.watch_id,
+    [idField]: raw[idField],
     sequence: raw.sequence,
     kind: raw.kind,
     observed_at: raw.observed_at,
@@ -392,9 +396,18 @@ function eventValue(raw, sealed) {
 }
 
 export function sealEvent(fields) {
+  if (!isRecord(fields) || !isDataField(fields, 'version') ||
+      Object.getOwnPropertyDescriptor(fields, 'version').value !== 2) reject('invalid_event');
   return eventValue(fields, false);
 }
 
 export function validateEvent(event) {
   return eventValue(event, true);
+}
+
+/** Return the stable subscription identity from either historical v1 or canonical v2 events. */
+export function eventSubscriptionId(event) {
+  if (event?.version === 1) return event.watch_id;
+  if (event?.version === 2) return event.subscription_id;
+  return undefined;
 }

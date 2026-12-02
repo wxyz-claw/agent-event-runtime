@@ -1,4 +1,4 @@
-name: Watch runtime checks
+name: Event runtime checks
 
 on:
   push:
@@ -52,5 +52,5 @@ jobs:
           persist-credentials: false
       - name: Require all four job results
         env:
-          WATCH_CI_RESULTS: ${{ toJSON(needs) }}
+          EVENT_RUNTIME_CI_RESULTS: ${{ toJSON(needs) }}
         run: node scripts/check-static.mjs --quality-gate

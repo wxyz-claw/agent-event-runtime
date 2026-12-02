@@ -13,7 +13,7 @@ const initial = Object.freeze({reads: 0, cursor: null});
 const context = (mode, checkpoint = initial) => Object.freeze({mode, checkpoint, now});
 
 async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'watch-preview-'));
+  const path = await mkdtemp(join(tmpdir(), 'subscription-preview-'));
   t.after(() => rm(path, {recursive: true, force: true}));
   return path;
 }

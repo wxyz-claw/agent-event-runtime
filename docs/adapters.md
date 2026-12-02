@@ -8,7 +8,7 @@ A state directory opts into trusted local code by containing `adapter.json`:
 
 The module path must be absolute. The module is imported as the operator running the CLI, so only point it at code controlled by that operator. The default installation has no plugin code or dependencies. Adapter errors are reported with static diagnostics; exception messages and module paths are not printed.
 
-A module may export a `sources` Map. Keys are source IDs and values are source reader functions or `null` for a push source. Reader functions use the normal source contract: `({checkpoint, signal, now, mode}) => observation`. Poll readers are registered by both `serve` and `worker`. A push source is also registered by both, and its worker collector can call `runtime.ingest(sourceId, watchId, observation)` for trusted occurrences. `serve` never starts a worker collector.
+A module may export a `sources` Map. Keys are source IDs and values are source reader functions or `null` for a push source. Reader functions use the normal source contract: `({checkpoint, signal, now, mode}) => observation`. Poll readers are registered by both `serve` and `worker`. A push source is also registered by both, and its worker collector can call `runtime.ingest(sourceId, subscriptionId, observation)` for trusted occurrences. `serve` never starts a worker collector.
 
 ```js
 export const sources = new Map([
@@ -23,7 +23,7 @@ export const sources = new Map([
 ]);
 ```
 
-An optional `runWorker({runtime, signal, directory, state})` export is worker-only. It can call `runtime.ingest('operator-push', watchId, observation)` for a trusted push occurrence and should run until `signal` is aborted. If it resolves before shutdown or rejects, the worker exits with failure. The worker claims single-process ownership before importing the adapter. The runtime's sticky store error and worker heartbeat failure also stop the process with a failing exit status.
+An optional `runWorker({runtime, signal, directory, state})` export is worker-only. It can call `runtime.ingest('operator-push', subscriptionId, observation)` for a trusted push occurrence and should run until `signal` is aborted. If it resolves before shutdown or rejects, the worker exits with failure. The worker claims single-process ownership before importing the adapter. The runtime's sticky store error and worker heartbeat failure also stop the process with a failing exit status.
 
 An optional `handleInbox(event, context)` export runs only in `receive`. Resolve successfully after the intended effect has completed; throw to use the inbox's normal retry and dead-letter behavior. The context contains `consumerId`, `attempt`, `signal`, `directory`, and `state`. Receiver registration refresh continues while the handler is running. Without this export, the receiver retains its existing no-op handler.
 
