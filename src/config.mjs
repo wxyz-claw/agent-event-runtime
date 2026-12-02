@@ -11,10 +11,11 @@ const format = 'agent-watch-runtime/dev-v1';
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const consumerId = 'worker';
 const leaseMs = 5000;
-const setupFaults = new Set(['receiver_already_running', 'receiver_registration_lost',
+const setupFaults = new Set(['receiver_already_running', 'receiver_registration_lost', 'worker_already_running', 'worker_heartbeat_failed',
   'invalid_development_directory', 'invalid_state_file', 'invalid_state_key', 'already_exists',
   'missing_state', 'local_access_denied', 'receiver_bind_failed', 'storage_full',
-  'storage_io_error', 'storage_busy', 'storage_read_only', 'setup_failed']);
+  'storage_io_error', 'storage_busy', 'storage_read_only', 'invalid_adapter', 'adapter_load_failed',
+  'adapter_open_failed', 'adapter_worker_stopped', 'adapter_worker_failed', 'runtime_fault', 'setup_failed']);
 const systemFaults = new Map([['EEXIST', 'already_exists'], ['ENOENT', 'missing_state'],
   ['EPERM', 'local_access_denied'], ['EACCES', 'local_access_denied'], ['EADDRINUSE', 'receiver_bind_failed'],
   ['ENOSPC', 'storage_full'], ['EDQUOT', 'storage_full'], ['EIO', 'storage_io_error'], ['EROFS', 'storage_read_only']]);
@@ -36,7 +37,7 @@ function freshFile(path, data) {
   writeFileSync(path, data, {flag: 'wx', mode: 0o600});
 }
 
-function readLocal(path, max) {
+export function readLocal(path, max) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
@@ -55,7 +56,7 @@ function readLocal(path, max) {
   }
 }
 
-function databasePath(directory, name) {
+export function databasePath(directory, name) {
   const file = join(directory, name);
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const stat = lstatSync(file + suffix, {throwIfNoEntry: false});
@@ -100,7 +101,7 @@ function readContact(directory, namespace, key) {
   }
 }
 
-function activeContact(directory, namespace, key) {
+export function activeContact(directory, namespace, key) {
   const record = readContact(directory, namespace, key);
   const now = Date.now();
   if (!record || record.expires < now || record.expires > now + leaseMs) return null;
@@ -177,19 +178,23 @@ export function openDevelopment(path) {
     receiverLock: databasePath(directory, 'receiver.lock')};
 }
 
-// Claim ownership before opening the inbox or binding any network listener.
-export function claimReceiver({directory, namespace, key, receiverLock}) {
-  // Hold an OS-backed writer lock on a dedicated empty file. There are no
-  // database rows or journal writes here. Process exit releases ownership.
+// An uncommitted transaction on a dedicated file releases its OS lock on process exit.
+export function acquireProcessLock(path, busyCode) {
   const {DatabaseSync} = createRequire(import.meta.url)('node:sqlite');
-  const ownership = new DatabaseSync(receiverLock);
+  const ownership = new DatabaseSync(path);
   try {
     ownership.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+    return ownership;
   } catch (error) {
     ownership.close();
-    if (error.errcode === 5 || error.errcode === 6) throw Error('receiver_already_running');
-    throw Error('invalid_state_file');
+    if (error.errcode === 5 || error.errcode === 6) throw Error(busyCode);
+    throw error;
   }
+}
+
+// Claim ownership before opening the inbox or binding any network listener.
+export function claimReceiver({directory, namespace, key, receiverLock}) {
+  const ownership = acquireProcessLock(receiverLock, 'receiver_already_running');
   const instance = randomUUID();
   const file = join(directory, contact);
   const temporary = join(directory, '.receiver-' + instance + '.tmp');

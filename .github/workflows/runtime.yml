@@ -23,3 +23,12 @@ jobs:
           node-version: ${{ inputs.node-version }}
       - run: npm ci --offline --ignore-scripts --no-audit --no-fund
       - run: npm run verify
+      - name: Recover a deployed watch after its systemd worker is killed
+        if: inputs.node-version == '24.x'
+        run: |
+          uid=$(id -u)
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@${uid}.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          npm run check:service
