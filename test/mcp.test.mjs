@@ -5,6 +5,8 @@ import { createInterface } from 'node:readline';
 import { Readable, Writable } from 'node:stream';
 import test from 'node:test';
 import { serveStdio } from '../src/mcp.mjs';
+import { SubscriptionRuntime } from '../src/runtime.mjs';
+import { SubscriptionStore } from '../src/store.mjs';
 
 const initParams = {
   protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' },
@@ -236,6 +238,24 @@ test('control failures preserve the documented error categories and redact arbit
   assert.ok(replies.slice(1).every(r => r.result.isError));
   assert.ok(!JSON.stringify(replies).includes('synthetic-runtime-detail'));
   assert.ok(!JSON.stringify(replies).includes('generated-unknown-code'));
+});
+
+test('a full subscription store reports capacity over MCP and still accepts a creation retry', async t => {
+  const store = new SubscriptionStore(':memory:', {maxSubscriptions: 1});
+  t.after(() => store.close());
+  const runtime = new SubscriptionRuntime({
+    store, sources: new Map([['events', null]]), routes: new Map([['inbox', {}]]),
+  });
+  const args = {source_id: 'events', consumer_id: 'inbox', request_id: 'first'};
+  const [, first, full, retry] = await exchange([encode([...initialize(),
+    call(2, 'subscribe_events', args),
+    call(3, 'subscribe_events', {...args, request_id: 'second'}),
+    call(4, 'subscribe_events', args),
+  ])], runtime);
+  assert.equal(first.result.structuredContent.state, 'active');
+  assert.equal(full.result.isError, true);
+  assert.deepEqual(full.result.structuredContent, {error: 'capacity'});
+  assert.equal(retry.result.structuredContent.subscription_id, first.result.structuredContent.subscription_id);
 });
 
 test('runtime failures yield only fixed diagnostic codes', async () => {
