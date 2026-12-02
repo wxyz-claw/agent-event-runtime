@@ -154,7 +154,7 @@ export class SubscriptionStore {
         if (existing.definition !== encoded) throw Error('request_conflict');
         return {subscription_id:existing.watch_id, created:false};
       }
-      if (this.one('SELECT COUNT(*) AS n FROM watches').n >= this.maxSubscriptions) throw Error('subscription_capacity');
+      if (this.one('SELECT COUNT(*) AS n FROM watches').n >= this.maxSubscriptions) throw Error('capacity');
       const watch_id = randomUUID();
       this.run('INSERT OR IGNORE INTO delivery_routes(consumer_id) VALUES (?)',consumer_id);
       this.run(`INSERT INTO watches(watch_id,consumer_id,request_id,source_id,mode,definition,deadline_ms,interval_ms,next_read_ms)
