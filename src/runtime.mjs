@@ -12,7 +12,7 @@ function unavailable(mode, code) {
   return {version:1,contract:contracts[mode],coverage:'failed',authority:'advisory',code};
 }
 
-export class WatchRuntime {
+export class SubscriptionRuntime {
   constructor({store,sources,routes,now = Date.now,collectTimeoutMs = 3000,deliveryTimeoutMs = 3000,
     intervalMs = 1000,parallelism = 4,retentionMs = 7 * 86400000,pruneIntervalMs = 60000} = {}) {
     if (!store || (retentionMs !== null && !integer(retentionMs,0,Number.MAX_SAFE_INTEGER)) ||
@@ -77,23 +77,23 @@ export class WatchRuntime {
   async createDefinition(definition) {
     const now = this.now();
     const scheduled = typeof this.sources.get(definition.source_id) === 'function';
-    const {watch_id} = this.store.create(definition,now,scheduled);
-    this.store.expire(now,watch_id);
+    const {subscription_id} = this.store.create(definition,now,scheduled);
+    this.store.expire(now,subscription_id);
     if (scheduled && this.reads.size < this.parallelism && !this.busySources.has(definition.source_id)) {
-      const claim = this.store.claimObservation(now,{watchId:watch_id,leaseMs:this.collectionLease()});
+      const claim = this.store.claimObservation(now,{subscriptionId:subscription_id,leaseMs:this.collectionLease()});
       if (claim) await this.launchRead(claim);
     }
-    return this.get(watch_id);
+    return this.get(subscription_id);
   }
 
-  async preview(input,watchId) {
+  async preview(input,subscriptionId) {
     const config = this.registered(normalizeConfig(input,this.intervalMs));
     const {mode,source_id} = config;
     let basis, observation;
-    if (watchId !== undefined) {
-      if (!isId(watchId)) throw Error('invalid_request');
+    if (subscriptionId !== undefined) {
+      if (!isId(subscriptionId)) throw Error('invalid_request');
       // This query reads committed evidence even at an elapsed deadline. It never runs a scheduler step.
-      const row = this.store.controlRow(watchId);
+      const row = this.store.controlRow(subscriptionId);
       if (row.mode !== mode || row.source_id !== source_id || row.consumer_id !== config.consumer_id) {
         throw Error('invalid_request');
       }
@@ -144,54 +144,53 @@ export class WatchRuntime {
     return this.store.list(options);
   }
 
-  scheduledWatch(watchId,revision) {
-    if (!isId(watchId) || !integer(revision,1,Number.MAX_SAFE_INTEGER)) throw Error('invalid_request');
-    const row = this.store.one('SELECT source_id FROM watches WHERE watch_id=?',watchId);
-    if (!row) throw Error('watch_not_found');
+  scheduledSubscription(subscriptionId,revision) {
+    if (!isId(subscriptionId) || !integer(revision,1,Number.MAX_SAFE_INTEGER)) throw Error('invalid_request');
+    const row = this.store.controlRow(subscriptionId);
     return typeof this.sources.get(row.source_id) === 'function';
   }
 
-  pause(watchId,revision) {
-    return this.store.setPaused(watchId,revision,true,this.scheduledWatch(watchId,revision),this.now());
+  pause(subscriptionId,revision) {
+    return this.store.setPaused(subscriptionId,revision,true,this.scheduledSubscription(subscriptionId,revision),this.now());
   }
 
-  resume(watchId,revision) {
-    return this.store.setPaused(watchId,revision,false,this.scheduledWatch(watchId,revision),this.now());
+  resume(subscriptionId,revision) {
+    return this.store.setPaused(subscriptionId,revision,false,this.scheduledSubscription(subscriptionId,revision),this.now());
   }
 
-  update(watchId,revision,patch) {
-    return this.store.edit(watchId,revision,normalizePatch(patch),this.scheduledWatch(watchId,revision),this.now());
+  update(subscriptionId,revision,patch) {
+    return this.store.edit(subscriptionId,revision,normalizePatch(patch),this.scheduledSubscription(subscriptionId,revision),this.now());
   }
 
-  async checkNow(watchId,revision,seq) {
+  async checkNow(subscriptionId,revision,seq) {
     if (!integer(seq,1,Number.MAX_SAFE_INTEGER)) throw Error('invalid_request');
-    const scheduled = this.scheduledWatch(watchId,revision);
+    const scheduled = this.scheduledSubscription(subscriptionId,revision);
     const now = this.now();
-    const op = this.store.queueCheck(watchId,revision,seq,scheduled,now);
+    const op = this.store.queueCheck(subscriptionId,revision,seq,scheduled,now);
     if (op.state !== 'queued' && op.state !== 'running') return op;
     if (this.reads.size < this.parallelism) {
-      const claim = this.store.claimObservation(now,{watchId,skipSources:[...this.busySources],leaseMs:this.collectionLease()});
+      const claim = this.store.claimObservation(now,{subscriptionId,skipSources:[...this.busySources],leaseMs:this.collectionLease()});
       if (claim) await this.launchRead(claim);
     }
-    const result = this.store.manualCheck(watchId);
+    const result = this.store.manualCheck(subscriptionId);
     if (result.operation_seq !== seq) throw Error('operation_conflict');
     return result;
   }
 
-  get(watchId) {
-    if (!isId(watchId)) throw Error('invalid_request');
-    this.store.expire(this.now(),watchId);
-    return this.store.get(watchId);
+  get(subscriptionId) {
+    if (!isId(subscriptionId)) throw Error('invalid_request');
+    this.store.expire(this.now(),subscriptionId);
+    return this.store.get(subscriptionId);
   }
 
-  cancel(watchId) {
-    if (!isId(watchId)) throw Error('invalid_request');
-    return this.store.cancel(watchId,this.now());
+  cancel(subscriptionId) {
+    if (!isId(subscriptionId)) throw Error('invalid_request');
+    return this.store.cancel(subscriptionId,this.now());
   }
 
-  history(watchId, options) {
-    if (!isId(watchId)) throw Error('invalid_request');
-    return this.store.history(watchId,options);
+  history(subscriptionId, options) {
+    if (!isId(subscriptionId)) throw Error('invalid_request');
+    return this.store.history(subscriptionId,options);
   }
 
   resumeDelivery(consumerId) {
@@ -199,28 +198,28 @@ export class WatchRuntime {
     return this.store.resumeDelivery(consumerId,this.now());
   }
 
-  // Operator recovery: return exhausted deliveries on one watch to the queue with a fresh budget.
-  redrive(watchId, {event_id = null} = {}) {
-    if (!isId(watchId) || (event_id !== null && !isId(event_id))) throw Error('invalid_request');
-    return this.store.redrive(watchId,this.now(),event_id);
+  // Operator recovery: return exhausted deliveries on one subscription to the queue with a fresh budget.
+  redrive(subscriptionId, {event_id = null} = {}) {
+    if (!isId(subscriptionId) || (event_id !== null && !isId(event_id))) throw Error('invalid_request');
+    return this.store.redrive(subscriptionId,this.now(),event_id);
   }
 
   // Bounded retention pass. pulse() runs it every pruneIntervalMs unless retention is disabled.
   prune({limit = 256} = {}) {
-    if (this.retentionMs === null) return {watches:0,events:0};
+    if (this.retentionMs === null) return {subscriptions:0,events:0};
     return this.store.prune(this.now(),this.retentionMs,limit);
   }
 
   // Trusted in-process source entry point. A null reader registers an event-driven source.
-  ingest(sourceId, watchId, observation) {
+  ingest(sourceId, subscriptionId, observation) {
     if (!this.sources.has(sourceId) || this.sources.get(sourceId) !== null) throw Error('source_not_found');
-    const status = this.get(watchId);
+    const status = this.get(subscriptionId);
     if (status.source_id !== sourceId || status.mode !== 'emitted') throw Error('invalid_request');
     if (status.state !== 'active') return status;
-    const claim = this.store.claimObservation(this.now(),{watchId,force:true});
+    const claim = this.store.claimObservation(this.now(),{subscriptionId,force:true});
     if (!claim) throw Error('store_error');
     this.store.apply(claim,this.normalize('emitted',observation),this.now(),false);
-    return this.get(watchId);
+    return this.get(subscriptionId);
   }
 
   collectionLease() { return Math.max(this.store.leaseMs,this.collectTimeoutMs + 1000); }

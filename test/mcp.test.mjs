@@ -41,7 +41,7 @@ test('negotiates each supported protocol and offers the current supported versio
     assert.equal(init.id, 1);
     assert.equal(init.result.protocolVersion, expected);
     assert.deepEqual(init.result.capabilities, { tools: {} });
-    assert.equal(init.result.serverInfo.name, 'agent-watch-runtime');
+    assert.equal(init.result.serverInfo.name, 'agent-event-runtime');
   }
 });
 
@@ -63,27 +63,27 @@ test('tools become available after negotiated initialization and a client notifi
   assert.deepEqual(results.slice(0, 4).map(x => x.error?.code), [-32002, -32602, undefined, -32002]);
   const list = results[4].result.tools;
   assert.deepEqual(list.map(x => x.name), [
-    'watch_until', 'watch_changes', 'watch_emitted', 'get_watch', 'cancel_watch', 'read_events',
-    'create_watch', 'preview_watch', 'list_watches', 'pause_watch', 'resume_watch', 'update_watch', 'check_now',
+    'subscribe_ready', 'subscribe_changes', 'subscribe_events', 'get_subscription', 'cancel_subscription', 'read_events',
+    'create_subscription', 'preview_subscription', 'list_subscriptions', 'pause_subscription', 'resume_subscription', 'update_subscription', 'check_now',
     'redrive_delivery',
   ]);
   assert.ok(list.every(tool => tool.inputSchema.additionalProperties === false));
   assert.deepEqual(list[0].inputSchema.required, ['source_id', 'consumer_id', 'request_id', 'predicate']);
   assert.deepEqual(list[0].inputSchema.properties.predicate.oneOf, [{ required: ['equals'] }, { required: ['contains'] }]);
   const schemas = new Map(list.map(x => [x.name, x.inputSchema]));
-  const config = schemas.get('create_watch').properties.config;
+  const config = schemas.get('create_subscription').properties.config;
   assert.equal(config.properties.version.const, 1);
   assert.deepEqual(config.then.required, ['predicate']);
   assert.deepEqual(config.else.not.required, ['predicate']);
   assert.equal(config.additionalProperties, false);
   assert.equal(config.properties.delivery.additionalProperties, false);
   assert.deepEqual(config.properties.deadline_ms.type, ['integer', 'null']);
-  assert.deepEqual(config, schemas.get('preview_watch').properties.config);
-  const patch = schemas.get('update_watch').properties.patch;
+  assert.deepEqual(config, schemas.get('preview_subscription').properties.config);
+  const patch = schemas.get('update_subscription').properties.patch;
   assert.equal(patch.properties.version.const, 1);
   assert.equal(patch.minProperties, 2);
   assert.equal(patch.additionalProperties, false);
-  assert.equal(schemas.get('list_watches').properties.limit.default, 20);
+  assert.equal(schemas.get('list_subscriptions').properties.limit.default, 20);
   assert.equal(results[5].error.code, -32600);
   assert.deepEqual(results[6].result, {});
 });
@@ -91,18 +91,18 @@ test('tools become available after negotiated initialization and a client notifi
 test('valid calls dispatch to the matching runtime operation and return both MCP representations', async () => {
   const trace = [];
   const runtime = {
-    async create(mode, args) { trace.push([mode, args]); return { watch_id: 'watch-1', state: 'active' }; },
-    async get(id) { trace.push(['get', id]); return { watch_id: id, state: 'active' }; },
-    cancel(id) { trace.push(['cancel', id]); return { watch_id: id, state: 'canceled' }; },
+    async create(mode, args) { trace.push([mode, args]); return { subscription_id: 'subscription-1', state: 'active' }; },
+    async get(id) { trace.push(['get', id]); return { subscription_id: id, state: 'active' }; },
+    cancel(id) { trace.push(['cancel', id]); return { subscription_id: id, state: 'canceled' }; },
   };
   const args = { source_id: 'source-1', consumer_id: 'consumer-1', request_id: 'request-1', interval_ms: 20, deadline_ms: 0 };
   const until = { ...args, predicate: { path: '/value', equals: null } };
   const results = await exchange([encode([
-    ...initialize(), call(2, 'watch_until', until), call(3, 'watch_changes', args),
-    call(4, 'watch_emitted', args), call(5, 'get_watch', { watch_id: 'watch-1' }),
-    call(6, 'cancel_watch', { watch_id: 'watch-1' }),
+    ...initialize(), call(2, 'subscribe_ready', until), call(3, 'subscribe_changes', args),
+    call(4, 'subscribe_events', args), call(5, 'get_subscription', { subscription_id: 'subscription-1' }),
+    call(6, 'cancel_subscription', { subscription_id: 'subscription-1' }),
   ])], runtime);
-  assert.deepEqual(trace, [['until', until], ['changes', args], ['emitted', args], ['get', 'watch-1'], ['cancel', 'watch-1']]);
+  assert.deepEqual(trace, [['until', until], ['changes', args], ['emitted', args], ['get', 'subscription-1'], ['cancel', 'subscription-1']]);
   for (const reply of results.slice(1)) {
     assert.equal(reply.result.isError, false);
     assert.deepEqual(reply.result.structuredContent, JSON.parse(reply.result.content[0].text));
@@ -112,22 +112,22 @@ test('valid calls dispatch to the matching runtime operation and return both MCP
 test('malformed calls have protocol errors and invalid tool arguments never reach a source', async () => {
   const args = { source_id: 'source-1', consumer_id: 'consumer-1', request_id: 'request-1' };
   const cases = [
-    ['watch_changes', { ...args, consumer_id: '/generated/input' }],
-    ['watch_changes', { ...args, interval_ms: 19 }],
-    ['watch_changes', { ...args, interval_ms: 86400001 }],
-    ['watch_changes', { ...args, deadline_ms: 1.5 }],
-    ['watch_changes', { ...args, deadline_ms: -1 }],
-    ['watch_changes', { ...args, request_id: 'a'.repeat(129) }],
-    ['watch_changes', { ...args, predicate: { path: '', equals: true } }],
-    ['watch_until', args],
-    ['watch_until', { ...args, predicate: { path: 'value', equals: true } }],
-    ['watch_until', { ...args, predicate: { path: '', contains: '', equals: true } }],
-    ['get_watch', { watch_id: 'watch-1', route: 'generated' }],
-    ['cancel_watch', {}],
+    ['subscribe_changes', { ...args, consumer_id: '/generated/input' }],
+    ['subscribe_changes', { ...args, interval_ms: 19 }],
+    ['subscribe_changes', { ...args, interval_ms: 86400001 }],
+    ['subscribe_changes', { ...args, deadline_ms: 1.5 }],
+    ['subscribe_changes', { ...args, deadline_ms: -1 }],
+    ['subscribe_changes', { ...args, request_id: 'a'.repeat(129) }],
+    ['subscribe_changes', { ...args, predicate: { path: '', equals: true } }],
+    ['subscribe_ready', args],
+    ['subscribe_ready', { ...args, predicate: { path: 'value', equals: true } }],
+    ['subscribe_ready', { ...args, predicate: { path: '', contains: '', equals: true } }],
+    ['get_subscription', { subscription_id: 'subscription-1', route: 'generated' }],
+    ['cancel_subscription', {}],
   ];
   const results = await exchange([encode([
     ...initialize(), call(2, 'generated-input-label', {}),
-    request(3, 'tools/call', { name: 'get_watch', arguments: [] }), request(4, 'generated-method'),
+    request(3, 'tools/call', { name: 'get_subscription', arguments: [] }), request(4, 'generated-method'),
     ...cases.map(([name, input], i) => call(i + 5, name, input)),
   ])]);
   assert.deepEqual(results.slice(1, 4).map(r => r.error.code), [-32602, -32602, -32601]);
@@ -150,24 +150,24 @@ test('controls pass the requested configuration, edit, revision and operation se
     ...minimalConfig, mode: 'until', predicate: { path: '/phase', equals: 'ready' },
     interval_ms: 20, deadline_ms: null, delivery: { enabled: false },
   };
-  const paused = { watch_id: 'watch-1', expected_revision: 1 };
-  const filtered = { state: 'paused', after: 'watch-1', limit: 50 };
+  const paused = { subscription_id: 'subscription-1', expected_revision: 1 };
+  const filtered = { state: 'paused', after: 'subscription-1', limit: 50 };
   const patch = { version: 1, deadline_ms: null, delivery: { enabled: true }, interval_ms: 86400000 };
   const high = Number.MAX_SAFE_INTEGER;
   const requests = [
-    ['create_watch', { config: minimalConfig, request_id: 'req-1' }],
-    ['preview_watch', { config: minimalConfig }],
-    ['preview_watch', { config: full, watch_id: 'watch-1' }],
-    ['list_watches', {}], ['list_watches', filtered], ['pause_watch', paused],
-    ['resume_watch', { ...paused, expected_revision: high }],
-    ['update_watch', { ...paused, patch }],
+    ['create_subscription', { config: minimalConfig, request_id: 'req-1' }],
+    ['preview_subscription', { config: minimalConfig }],
+    ['preview_subscription', { config: full, subscription_id: 'subscription-1' }],
+    ['list_subscriptions', {}], ['list_subscriptions', filtered], ['pause_subscription', paused],
+    ['resume_subscription', { ...paused, expected_revision: high }],
+    ['update_subscription', { ...paused, patch }],
     ['check_now', { ...paused, operation_seq: high }], ['check_now', { ...paused, operation_seq: high }],
   ];
   const replies = await exchange([encode([...initialize(), ...requests.map(([name, args], i) => call(i + 2, name, args))])], runtime);
   assert.deepEqual(trace, [
-    ['createConfigured', minimalConfig, 'req-1'], ['preview', minimalConfig, undefined], ['preview', full, 'watch-1'],
-    ['list', {}], ['list', filtered], ['pause', 'watch-1', 1], ['resume', 'watch-1', high],
-    ['update', 'watch-1', 1, patch], ['checkNow', 'watch-1', 1, high], ['checkNow', 'watch-1', 1, high],
+    ['createConfigured', minimalConfig, 'req-1'], ['preview', minimalConfig, undefined], ['preview', full, 'subscription-1'],
+    ['list', {}], ['list', filtered], ['pause', 'subscription-1', 1], ['resume', 'subscription-1', high],
+    ['update', 'subscription-1', 1, patch], ['checkNow', 'subscription-1', 1, high], ['checkNow', 'subscription-1', 1, high],
   ]);
   for (const [index, reply] of replies.slice(1).entries()) {
     assert.equal(reply.result.isError, false);
@@ -189,7 +189,7 @@ test('control argument validation rejects unregistered endpoint fields and malfo
     { ...minimalConfig, delivery: { enabled: true, url: fixtureUrl } },
     { ...minimalConfig, delivery: { enabled: false, key: marker } }, { ...minimalConfig, delivery: { enabled: 1 } },
   ];
-  const target = { watch_id: 'watch-1', expected_revision: 1 };
+  const target = { subscription_id: 'subscription-1', expected_revision: 1 };
   const invalidPatches = [
     null, { version: 1 }, { version: 2, interval_ms: 20 }, { version: 1, interval_ms: 86400001 },
     { version: 1, deadline_ms: false }, { version: 1, source_id: 'other' }, { version: 1, mode: 'until' },
@@ -198,14 +198,14 @@ test('control argument validation rejects unregistered endpoint fields and malfo
   ];
   const cases = [
     ...invalidConfigs.flatMap(config => [
-      ['create_watch', { config, request_id: 'request-1' }], ['preview_watch', { config }],
+      ['create_subscription', { config, request_id: 'request-1' }], ['preview_subscription', { config }],
     ]),
-    ...invalidPatches.map(patch => ['update_watch', { ...target, patch }]),
-    ['create_watch', { config: minimalConfig }], ['preview_watch', { config: minimalConfig, watch_id: '' }],
-    ['list_watches', { state: 'pending' }], ['list_watches', { after: fixtureUrl }], ['list_watches', { limit: 0 }],
-    ['list_watches', { limit: 51 }], ['list_watches', { state: 'active', endpoint: fixtureUrl }],
-    ['pause_watch', { watch_id: 'watch-1' }], ['pause_watch', { ...target, expected_revision: 0 }],
-    ['resume_watch', { ...target, expected_revision: 1.25 }], ['resume_watch', { ...target, expected_revision: Number.MAX_SAFE_INTEGER + 1 }],
+    ...invalidPatches.map(patch => ['update_subscription', { ...target, patch }]),
+    ['create_subscription', { config: minimalConfig }], ['preview_subscription', { config: minimalConfig, subscription_id: '' }],
+    ['list_subscriptions', { state: 'pending' }], ['list_subscriptions', { after: fixtureUrl }], ['list_subscriptions', { limit: 0 }],
+    ['list_subscriptions', { limit: 51 }], ['list_subscriptions', { state: 'active', endpoint: fixtureUrl }],
+    ['pause_subscription', { subscription_id: 'subscription-1' }], ['pause_subscription', { ...target, expected_revision: 0 }],
+    ['resume_subscription', { ...target, expected_revision: 1.25 }], ['resume_subscription', { ...target, expected_revision: Number.MAX_SAFE_INTEGER + 1 }],
     ['check_now', target], ['check_now', { ...target, operation_seq: 0 }], ['check_now', { ...target, operation_seq: '1' }],
     ['check_now', { ...target, operation_seq: Number.MAX_SAFE_INTEGER + 1 }],
   ];
@@ -224,12 +224,12 @@ test('control argument validation rejects unregistered endpoint fields and malfo
 });
 
 test('control failures preserve the documented error categories and redact arbitrary diagnostic detail', async () => {
-  const codes = ['revision_conflict', 'watch_terminal', 'watch_paused', 'operation_conflict', 'check_pending', 'unsupported_control'];
+  const codes = ['revision_conflict', 'subscription_terminal', 'subscription_paused', 'operation_conflict', 'check_pending', 'unsupported_control'];
   const runtime = { async checkNow(_id, _revision, sequence) {
     throw Object.assign(new Error('synthetic-runtime-detail'), { code: codes[sequence - 1] ?? 'generated-unknown-code' });
   } };
   const requests = Array.from({ length: codes.length + 1 }, (_, i) => call(i + 2, 'check_now', {
-    watch_id: 'watch-1', expected_revision: 1, operation_seq: i + 1,
+    subscription_id: 'subscription-1', expected_revision: 1, operation_seq: i + 1,
   }));
   const replies = await exchange([encode([...initialize(), ...requests])], runtime);
   assert.deepEqual(replies.slice(1).map(r => r.result.structuredContent.error), [...codes, 'store_error']);
@@ -247,9 +247,9 @@ test('runtime failures yield only fixed diagnostic codes', async () => {
     },
   };
   const results = await exchange([encode([...initialize(),
-    ...['absent', 'known', 'other'].map((id, i) => call(i + 2, 'get_watch', { watch_id: id })),
+    ...['absent', 'known', 'other'].map((id, i) => call(i + 2, 'get_subscription', { subscription_id: id })),
   ])], runtime);
-  assert.deepEqual(results.slice(1).map(r => r.result.structuredContent.error), ['watch_not_found', 'capacity', 'store_error']);
+  assert.deepEqual(results.slice(1).map(r => r.result.structuredContent.error), ['subscription_not_found', 'capacity', 'store_error']);
   assert.ok(!JSON.stringify(results).includes('synthetic-private-detail'));
 });
 
@@ -264,7 +264,7 @@ test('history applies defaults, validates cursors and supports repeated read-onl
       return { events: page, has_more: page.length < remaining.length, next_sequence: page.at(-1)?.sequence ?? after_sequence };
     },
   };
-  const read = (id, extra = {}) => call(id, 'read_events', { watch_id: 'watch-1', ...extra });
+  const read = (id, extra = {}) => call(id, 'read_events', { subscription_id: 'subscription-1', ...extra });
   const replies = await exchange([encode([
     ...initialize(), read(2), read(3, { limit: 1 }), read(4, { after_sequence: 1, limit: 1 }),
     read(5, { after_sequence: 1, limit: 1 }), read(6, { after_sequence: 3 }),
@@ -272,7 +272,7 @@ test('history applies defaults, validates cursors and supports repeated read-onl
     read(10, { limit: 51 }), read(11, { acknowledge: true }),
   ])], runtime);
   assert.deepEqual(trace, [
-    ['watch-1', 0, 20], ['watch-1', 0, 1], ['watch-1', 1, 1], ['watch-1', 1, 1], ['watch-1', 3, 20],
+    ['subscription-1', 0, 20], ['subscription-1', 0, 1], ['subscription-1', 1, 1], ['subscription-1', 1, 1], ['subscription-1', 3, 20],
   ]);
   const pages = replies.slice(1, 6).map(r => r.result.structuredContent);
   assert.deepEqual(pages[0], { events, next_sequence: 3, has_more: false });
@@ -309,7 +309,7 @@ test('a blocked response stream applies backpressure to later tool calls', async
     },
   });
   let calls = 0;
-  const requests = Array.from({ length: 20 }, (_, i) => call(i + 2, 'get_watch', { watch_id: 'watch-1' }));
+  const requests = Array.from({ length: 20 }, (_, i) => call(i + 2, 'get_subscription', { subscription_id: 'subscription-1' }));
   const runtime = { get() { calls++; return { state: 'active' }; } };
   const serving = serveStdio(runtime, { input: Readable.from([encode([...initialize(), ...requests])]), output });
   await blocked;
@@ -333,7 +333,7 @@ test('stdio answers a subprocess client before EOF and closes on input EOF', { t
   child.stdin.write(encode([initialize()[0]]));
   const init = JSON.parse((await lines.next()).value);
   assert.equal(init.result.protocolVersion, initParams.protocolVersion);
-  child.stdin.write(encode([initialize()[1], call('client-2', 'watch_until', {
+  child.stdin.write(encode([initialize()[1], call('client-2', 'subscribe_ready', {
     source_id: 'source-1', consumer_id: 'consumer-1', request_id: 'request-1',
     predicate: { path: '/state', contains: 'ready' },
   })]));

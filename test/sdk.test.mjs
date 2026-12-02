@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  canonical, diffEvidence, digest, evaluatePredicate, isAuthoritativeObservation,
+  canonical, diffEvidence, digest, evaluatePredicate, eventSubscriptionId, isAuthoritativeObservation,
   MAX_EVENT_BYTES, normalizeObservation, sealEvent, validateEvent, validatePredicate,
 } from '../src/sdk.mjs';
 
 const snapshot = {
   version: 1, contract: 'durable_ready', coverage: 'complete', authority: 'authoritative', value: { ready: true },
 };
-const fields = { version: 1, event_id: 'e', watch_id: 'w', sequence: 1, kind: 'ready', observed_at: 123, evidence: {} };
-const eventDigest = 'e50978a483f11f7e559933719811536b70db4fe37838fdf42c3aefb131796314';
+const fields = { version: 2, event_id: 'e', subscription_id: 'w', sequence: 1, kind: 'ready', observed_at: 123, evidence: {} };
+const eventDigest = '47121bcf3c0dabfeab33940daa031597ff1ccf04559f0958709dc5a0cd137c72';
 const error = code => ({ name: 'TypeError', message: code, code });
 
 test('canonical JSON sorts all object keys by code units and preserves array positions', () => {
@@ -160,6 +160,7 @@ test('boundary-size generated snapshots produce deliverable envelopes for every 
       const diff = diffEvidence(before, value);
       const event = sealEvent({ ...fields, kind: 'changed', evidence: { diff, source_digest: digest(value) } });
       assert.ok(Buffer.byteLength(JSON.stringify(event)) <= MAX_EVENT_BYTES);
+      assert.equal(eventSubscriptionId(event), 'w');
       assert.deepEqual(validateEvent(event), event);
     }
   }
@@ -171,16 +172,32 @@ test('an event envelope binds identity, ordering, observation time, event kind, 
   assert.deepEqual(validateEvent(JSON.parse(JSON.stringify(event))), event);
   assert.deepEqual(sealEvent(Object.fromEntries(Object.entries(fields).reverse())), event);
   for (const update of [
-    { version: 2 }, { event_id: 'new' }, { watch_id: 'other' }, { sequence: 2 }, { kind: 'changed' },
+    { version: 1 }, { event_id: 'new' }, { subscription_id: 'other' }, { sequence: 2 }, { kind: 'changed' },
     { observed_at: 124 }, { evidence: { source_digest: digest('new') } }, { digest: digest('other') }, { extra: true },
   ]) assert.throws(() => validateEvent({ ...event, ...update }), error('invalid_event'));
   assert.ok(Object.isFrozen(event) && Object.isFrozen(event.evidence));
   assert.ok(Buffer.byteLength(JSON.stringify(event)) <= MAX_EVENT_BYTES);
+  assert.equal(eventSubscriptionId(event), 'w');
+});
+
+test('v1 event identity and digest remain valid for historic bytes', () => {
+  const legacy = {version:1,event_id:'e',watch_id:'w',sequence:1,kind:'ready',observed_at:123,evidence:{},digest:'e50978a483f11f7e559933719811536b70db4fe37838fdf42c3aefb131796314'};
+  assert.deepEqual(validateEvent(legacy), legacy);
+  assert.equal(eventSubscriptionId(legacy), 'w');
+});
+
+test('event version accessors are rejected without being invoked', () => {
+  let reads = 0;
+  const input = {...fields};
+  Object.defineProperty(input,'version',{enumerable:true,get(){reads++;throw new Error('unexpected getter');}});
+  assert.throws(() => validateEvent(input), error('invalid_event'));
+  assert.throws(() => sealEvent(input), error('invalid_event'));
+  assert.equal(reads,0);
 });
 
 test('envelope bounds and field allowlists apply before any consumer accepts evidence', () => {
   for (const override of [
-    { event_id: 'a b' }, { watch_id: 'w'.repeat(129) }, { sequence: 0 }, { observed_at: -1 },
+    { event_id: 'a b' }, { subscription_id: 'w'.repeat(129) }, { sequence: 0 }, { observed_at: -1 },
     { kind: 'invalid' }, { evidence: { sample: 'unregistered' } }, { evidence: { code: 'unknown detail' } },
     { evidence: { observation: { history_complete: true } } }, { evidence: { source_event_digest: '' } },
   ]) assert.throws(() => sealEvent({ ...fields, ...override }), error('invalid_event'));

@@ -1,12 +1,12 @@
 ---
 layout: default
-title: Agent Watch Runtime
+title: Agent Event Runtime
 home: true
 ---
 <section class="hero" aria-labelledby="intro">
   <div class="hero-copy">
-    <h1 id="intro">Keep a watch running after your agent disconnects.</h1>
-    <p>Create a watch through the Model Context Protocol (MCP). A background worker observes the source, saves events in SQLite, and delivers them to a durable inbox by signed webhook.</p>
+    <h1 id="intro">Subscribe to events across MCP sessions.</h1>
+    <p>Create a subscription through the Model Context Protocol (MCP). A background worker observes the source, saves events in SQLite, and delivers them to a durable inbox by signed webhook.</p>
     <div class="hero-actions">
       <a class="button" href="#quickstart">Run the demo</a>
       <a class="button secondary" href="{{ '/deployment.html' | relative_url }}">Deploy the runtime</a>
@@ -15,7 +15,7 @@ home: true
   <div class="trace" role="group" aria-labelledby="trace-title">
     <div class="trace-header" id="trace-title">Inside the local demo</div>
     <div class="trace-body">
-      <div class="trace-line"><span class="trace-label">MCP client</span><span>Watch until <code>/phase</code> equals <code>ready</code>, then disconnect.</span></div>
+      <div class="trace-line"><span class="trace-label">MCP client</span><span>Call <code>subscribe_ready</code> for <code>/phase</code> equal to <code>ready</code>, then disconnect.</span></div>
       <div class="trace-line"><span class="trace-label">Worker</span><span>Observe the change from <code>waiting</code> to <code>ready</code>. Commit the event and its pending delivery together.</span></div>
       <div class="trace-line"><span class="trace-label">Inbox</span><span>Verify the signature, accept the event, and queue a job for the handler.</span></div>
     </div>
@@ -25,12 +25,12 @@ home: true
 <section class="quickstart" id="quickstart" aria-labelledby="quickstart-title">
   <div class="quickstart-inner">
     <div class="section-heading">
-      <h2 id="quickstart-title">Run your first watch</h2>
+      <h2 id="quickstart-title">Run your first subscription</h2>
       <p>Use Node.js 22.13 or newer in the 22.x line, 24.x, or 26.x. The demo uses a generated JSON file and a loopback receiver. It needs no account or API key.</p>
     </div>
     <div>
-      <pre class="code-sample"><code>git clone https://github.com/wxyz-claw/agent-watch-runtime.git
-cd agent-watch-runtime
+      <pre class="code-sample"><code>git clone https://github.com/wxyz-claw/agent-event-runtime.git
+cd agent-event-runtime
 npm ci --offline --ignore-scripts
 npm run check:node
 npm run demo</code></pre>
@@ -39,12 +39,12 @@ npm run demo</code></pre>
   </div>
 </section>
 
-<section class="watch-modes" aria-labelledby="modes-title">
-  <div class="section-heading"><h2 id="modes-title">Choose a watch</h2></div>
+<section class="subscription-modes" aria-labelledby="modes-title">
+  <div class="section-heading"><h2 id="modes-title">Choose a subscription</h2></div>
   <div class="mode-grid">
-    <div class="mode"><h3><code>watch_until</code></h3><p>Wait for a condition, such as a build becoming ready. A match on the first reliable observation counts.</p></div>
-    <div class="mode"><h3><code>watch_changes</code></h3><p>Track changes to JSON or retained text. The first reliable observation sets a baseline. A later difference produces an event.</p></div>
-    <div class="mode"><h3><code>watch_emitted</code></h3><p>Forward occurrences from a source with stable event IDs. The watch deduplicates a replay with the same identity and content.</p></div>
+    <div class="mode"><h3><code>subscribe_ready</code></h3><p>Receive an event when a condition holds, such as a build becoming ready. A match on the first reliable observation counts.</p></div>
+    <div class="mode"><h3><code>subscribe_changes</code></h3><p>Track changes to JSON or retained text. The first reliable observation sets a baseline. A later difference produces an event.</p></div>
+    <div class="mode"><h3><code>subscribe_events</code></h3><p>Forward occurrences from a source with stable event IDs. The subscription deduplicates a replay with the same identity and content.</p></div>
   </div>
 </section>
 

@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { WatchRuntime } from '../src/runtime.mjs';
-import { WatchStore } from '../src/store.mjs';
+import { SubscriptionRuntime } from '../src/runtime.mjs';
+import { SubscriptionStore } from '../src/store.mjs';
 
 const until = {
   version: 1, mode: 'until', source_id: 'fixture', consumer_id: 'inbox', interval_ms: 3_600_000,
@@ -48,8 +48,8 @@ async function environment(t, storeOptions, runtimeOptions) {
   const peers = new Set();
   let time = 10_000;
   function connect() {
-    const store = new WatchStore(path, storeOptions);
-    const rt = new WatchRuntime({
+    const store = new SubscriptionStore(path, storeOptions);
+    const rt = new SubscriptionRuntime({
       store, now: () => time,
       sources: new Map([['fixture', source.read], ['other-fixture', source.read], ['push', null]]),
       routes: new Map([['inbox', {}], ['other-inbox', {}]]), parallelism: 1, ...runtimeOptions,
@@ -75,12 +75,12 @@ async function environment(t, storeOptions, runtimeOptions) {
   };
 }
 
-function saved(store, watchId) {
-  return store.one('SELECT state,checkpoint,sequence,next_read_ms FROM watches WHERE watch_id=?', watchId);
+function saved(store, subscriptionId) {
+  return store.one('SELECT state,checkpoint,sequence,next_read_ms FROM watches WHERE watch_id=?', subscriptionId);
 }
 
-function eventBytes(store, watchId) {
-  return store.db.prepare('SELECT event_id,body FROM events WHERE watch_id=? ORDER BY sequence').all(watchId);
+function eventBytes(store, subscriptionId) {
+  return store.db.prepare('SELECT event_id,body FROM events WHERE watch_id=? ORDER BY sequence').all(subscriptionId);
 }
 
 const setDelivery = enabled => ({ version: 1, delivery: { enabled } });
@@ -89,7 +89,7 @@ test('create replays the original definition after edits, while stale concurrent
   const h = await environment(t);
   const config = { ...until, predicate: { path: '/fixture_path', equals: 'fixture_needle' } };
   const initial = await h.rt.createConfigured(config, 'one');
-  const id = initial.watch_id;
+  const id = initial.subscription_id;
   assert.deepEqual([initial.config_version, initial.revision, initial.delivery_enabled], [1, 1, true]);
   assert.doesNotMatch(JSON.stringify(initial.configuration), /fixture_path|fixture_needle/);
   const peer = h.connect();
@@ -106,7 +106,7 @@ test('create replays the original definition after edits, while stale concurrent
   assert.equal(paused.state, 'paused');
   await h.reopen();
   const replay = await h.rt.createConfigured(config, 'one');
-  assert.equal(replay.watch_id, id);
+  assert.equal(replay.subscription_id, id);
   assert.equal(replay.revision, paused.revision);
   assert.equal(replay.configuration.interval_ms, 9000);
   assert.equal(replay.state, 'paused');
@@ -114,7 +114,7 @@ test('create replays the original definition after edits, while stale concurrent
   const resumed = await h.rt.resume(id, replay.revision);
   assert.equal(resumed.revision, paused.revision + 1);
   assert.equal((await peer.rt.resume(id, resumed.revision)).revision, resumed.revision);
-  assert.equal((await h.rt.list({})).watches.length, 1);
+  assert.equal((await h.rt.list({})).subscriptions.length, 1);
 });
 
 test('preview leaves the schedule, deadline and checkpoint untouched, including at the exact deadline', async t => {
@@ -125,22 +125,22 @@ test('preview leaves the schedule, deadline and checkpoint untouched, including 
   assert.equal(unsampled.truth, 'UNKNOWN');
   assert.equal(h.source.calls, 0);
   assert.equal(h.store.one('SELECT COUNT(*) AS n FROM watches').n, 0);
-  const watch = await h.rt.createConfigured(config, 'preview');
-  const before = saved(h.store, watch.watch_id);
+  const subscription = await h.rt.createConfigured(config, 'preview');
+  const before = saved(h.store, subscription.subscription_id);
   h.advance(10);
-  const result = await h.rt.preview({ ...config, predicate: { path: '/phase', equals: 'waiting' } }, watch.watch_id);
+  const result = await h.rt.preview({ ...config, predicate: { path: '/phase', equals: 'waiting' } }, subscription.subscription_id);
   assert.deepEqual([result.basis, result.truth, result.coverage, result.authority],
     ['checkpoint', 'TRUE', 'complete', 'authoritative']);
   assert.doesNotMatch(JSON.stringify(result), /waiting|\/phase/);
   for (const mismatch of [changes, { ...config, source_id: 'other-fixture' }, { ...config, consumer_id: 'other-inbox' }]) {
-    await assert.rejects(async () => h.rt.preview(mismatch, watch.watch_id), /invalid_request/);
+    await assert.rejects(async () => h.rt.preview(mismatch, subscription.subscription_id), /invalid_request/);
   }
-  assert.equal((await h.rt.list({ state: 'active' })).watches.length, 1);
-  assert.deepEqual(saved(h.store, watch.watch_id), before);
+  assert.equal((await h.rt.list({ state: 'active' })).subscriptions.length, 1);
+  assert.deepEqual(saved(h.store, subscription.subscription_id), before);
   assert.equal(h.source.calls, 1);
   assert.equal(h.store.one('SELECT COUNT(*) AS n FROM outbox').n, 0);
-  assert.equal(h.rt.get(watch.watch_id).state, 'deadline');
-  assert.deepEqual(h.rt.history(watch.watch_id).events.map(e => e.kind), ['deadline']);
+  assert.equal(h.rt.get(subscription.subscription_id).state, 'deadline');
+  assert.deepEqual(h.rt.history(subscription.subscription_id).events.map(e => e.kind), ['deadline']);
 });
 
 test('a noncooperative preview retains only its own slot after timeout while collection continues', async t => {
@@ -163,14 +163,14 @@ test('a noncooperative preview retains only its own slot after timeout while col
   try {
     assert.equal((await h.rt.preview(until)).basis, 'unavailable');
     assert.equal(previewCalls, 1);
-    const watch = await h.rt.createConfigured(until, 'independent-collection');
-    assert.equal(watch.truth, 'FALSE');
+    const subscription = await h.rt.createConfigured(until, 'independent-collection');
+    assert.equal(subscription.truth, 'FALSE');
     t.mock.timers.tick(50);
     const timedOut = await first;
     assert.equal(signal.aborted, true);
     assert.deepEqual([timedOut.truth, timedOut.coverage, timedOut.code], ['UNKNOWN', 'failed', 'source_timeout']);
     assert.equal((await h.rt.preview(until)).basis, 'unavailable');
-    await h.rt.checkNow(watch.watch_id, watch.revision, 1);
+    await h.rt.checkNow(subscription.subscription_id, subscription.revision, 1);
     assert.equal(h.source.calls, 2);
     assert.equal(previewCalls, 1);
   } finally {
@@ -186,13 +186,13 @@ test('checkpoint preview reports unknown for degraded coverage with or without a
   const h = await environment(t);
   h.source.value = { phase: 'ready' };
   h.source.coverage = 'partial';
-  const watch = await h.rt.createConfigured(until, 'degraded');
-  const id = watch.watch_id;
+  const subscription = await h.rt.createConfigured(until, 'degraded');
+  const id = subscription.subscription_id;
   for (const [index, coverage] of ['partial', 'failed', 'complete', 'partial', 'failed'].entries()) {
     h.source.coverage = coverage;
     if (index > 0) {
       h.source.value = { phase: 'waiting' };
-      await h.rt.checkNow(id, watch.revision, index);
+      await h.rt.checkNow(id, subscription.revision, index);
     }
     const before = saved(h.store, id);
     assert.equal(Object.hasOwn(JSON.parse(before.checkpoint), 'value'), index >= 2);
@@ -206,20 +206,20 @@ test('checkpoint preview reports unknown for degraded coverage with or without a
 
 test('list returns bounded keyset pages with a stable state filter', async t => {
   const h = await environment(t);
-  const watches = [];
-  for (const request of ['alpha', 'beta', 'gamma', 'delta']) watches.push(await h.rt.createConfigured(until, request));
-  const paused = watches.pop();
-  await h.rt.pause(paused.watch_id, paused.revision);
+  const subscriptions = [];
+  for (const request of ['alpha', 'beta', 'gamma', 'delta']) subscriptions.push(await h.rt.createConfigured(until, request));
+  const paused = subscriptions.pop();
+  await h.rt.pause(paused.subscription_id, paused.revision);
   const first = await h.rt.list({ state: 'active', limit: 2 });
-  assert.equal(first.watches.length, 2);
+  assert.equal(first.subscriptions.length, 2);
   assert.equal(first.has_more, true);
   assert.equal(typeof first.next_cursor, 'string');
   const last = await h.rt.list({ state: 'active', limit: 2, after: first.next_cursor });
   assert.equal(last.has_more, false);
-  assert.equal(last.watches.length, 1);
-  assert.deepEqual([...first.watches, ...last.watches].map(w => w.watch_id), watches.map(w => w.watch_id).sort());
+  assert.equal(last.subscriptions.length, 1);
+  assert.deepEqual([...first.subscriptions, ...last.subscriptions].map(w => w.subscription_id), subscriptions.map(w => w.subscription_id).sort());
   assert.doesNotMatch(JSON.stringify(first), /"equals"|\/phase/);
-  assert.deepEqual((await h.rt.list({ state: 'paused' })).watches.map(w => w.watch_id), [paused.watch_id]);
+  assert.deepEqual((await h.rt.list({ state: 'paused' })).subscriptions.map(w => w.subscription_id), [paused.subscription_id]);
   for (const options of [{ limit: 0 }, { limit: 51 }, { state: 'unknown-state' }, { after: '../invalid' }]) {
     await assert.rejects(async () => h.rt.list(options), /invalid_request/);
   }
@@ -227,10 +227,10 @@ test('list returns bounded keyset pages with a stable state filter', async t => 
 
 test('manual checks use the ordinary authority, coverage, cursor and terminal rules and replay once', async t => {
   const h = await environment(t);
-  const watch = await h.rt.createConfigured({ ...until, ...held }, 'manual');
-  const id = watch.watch_id;
-  const revision = watch.revision;
-  assert.equal(watch.truth, 'FALSE');
+  const subscription = await h.rt.createConfigured({ ...until, ...held }, 'manual');
+  const id = subscription.subscription_id;
+  const revision = subscription.revision;
+  assert.equal(subscription.truth, 'FALSE');
   const baseline = JSON.parse(saved(h.store, id).checkpoint);
   h.source.value = { phase: 'ready' };
   for (const [index, [coverage, authority]] of [
@@ -239,7 +239,7 @@ test('manual checks use the ordinary authority, coverage, cursor and terminal ru
     const seq = index + 1;
     Object.assign(h.source, { coverage, authority });
     const done = await h.rt.checkNow(id, revision, seq);
-    assert.deepEqual([done.watch_id, done.operation_seq, done.revision, done.state], [id, seq, revision, 'completed']);
+    assert.deepEqual([done.subscription_id, done.operation_seq, done.revision, done.state], [id, seq, revision, 'completed']);
     const status = h.rt.get(id);
     assert.deepEqual([status.truth, status.coverage, status.authority, status.sequence], ['UNKNOWN', coverage, authority, 0]);
     const latest = JSON.parse(saved(h.store, id).checkpoint);
@@ -257,28 +257,28 @@ test('manual checks use the ordinary authority, coverage, cursor and terminal ru
   const ready = h.rt.get(id);
   assert.deepEqual([ready.state, ready.truth, ready.sequence], ['ready', 'TRUE', 1]);
   assert.deepEqual(await h.rt.checkNow(id, revision, 4), finished);
-  await assert.rejects(async () => h.rt.checkNow(id, ready.revision, 5), /watch_terminal/);
+  await assert.rejects(async () => h.rt.checkNow(id, ready.revision, 5), /subscription_terminal/);
   assert.equal(h.source.calls, 5);
 });
 
 test('collection pause fences a live read across resume and leaves committed delivery claimable', async t => {
   const h = await environment(t);
-  const watch = await h.rt.createConfigured(changes, 'pause');
-  const id = watch.watch_id;
+  const subscription = await h.rt.createConfigured(changes, 'pause');
+  const id = subscription.subscription_id;
   h.source.value = { phase: 'one' };
-  await h.rt.checkNow(id, watch.revision, 1);
+  await h.rt.checkNow(id, subscription.revision, 1);
   const before = saved(h.store, id);
   const [original] = eventBytes(h.store, id);
   h.source.value = { phase: 'two' };
   const gate = h.source.blockNext();
-  const pending = h.rt.checkNow(id, watch.revision, 2);
+  const pending = h.rt.checkNow(id, subscription.revision, 2);
   await gate.entered;
   const peer = h.connect();
   try {
-    const paused = await peer.rt.pause(id, watch.revision);
+    const paused = await peer.rt.pause(id, subscription.revision);
     assert.equal(paused.state, 'paused');
     assert.equal(paused.delivery_enabled, true);
-    await assert.rejects(async () => peer.rt.checkNow(id, paused.revision, 3), /watch_paused/);
+    await assert.rejects(async () => peer.rt.checkNow(id, paused.revision, 3), /subscription_paused/);
     const delivery = peer.store.claimDelivery(h.now());
     assert.equal(delivery.event_id, original.event_id);
     assert.equal(delivery.body, original.body);
@@ -297,16 +297,16 @@ test('collection pause fences a live read across resume and leaves committed del
 
 test('delivery edits preserve live observation, ordered event bytes and terminal state across a restart', async t => {
   const h = await environment(t);
-  const watch = await h.rt.createConfigured(changes, 'delivery');
-  const id = watch.watch_id;
+  const subscription = await h.rt.createConfigured(changes, 'delivery');
+  const id = subscription.subscription_id;
   const before = saved(h.store, id);
   h.source.value = { n: 1 };
   const gate = h.source.blockNext();
-  const pending = h.rt.checkNow(id, watch.revision, 1);
+  const pending = h.rt.checkNow(id, subscription.revision, 1);
   await gate.entered;
   let disabled;
   try {
-    disabled = await h.connect().rt.update(id, watch.revision, setDelivery(false));
+    disabled = await h.connect().rt.update(id, subscription.revision, setDelivery(false));
     assert.equal(disabled.delivery_enabled, false);
     assert.equal(saved(h.store, id).checkpoint, before.checkpoint);
   } finally {
@@ -339,10 +339,10 @@ test('delivery edits preserve live observation, ordered event bytes and terminal
     assert.equal(h.store.finishDelivery(claim, { accepted: true, code: 'accepted', now: h.now() }), true);
   }
   assert.equal(h.store.claimDelivery(h.now()), null);
-  await assert.rejects(async () => h.rt.resume(id, release.revision), /watch_terminal/);
-  await assert.rejects(async () => h.rt.pause(id, release.revision), /watch_terminal/);
-  await assert.rejects(async () => h.rt.update(id, release.revision, { version: 1, interval_ms: 50 }), /watch_terminal/);
-  await assert.rejects(async () => h.rt.checkNow(id, release.revision, 3), /watch_terminal/);
+  await assert.rejects(async () => h.rt.resume(id, release.revision), /subscription_terminal/);
+  await assert.rejects(async () => h.rt.pause(id, release.revision), /subscription_terminal/);
+  await assert.rejects(async () => h.rt.update(id, release.revision, { version: 1, interval_ms: 50 }), /subscription_terminal/);
+  await assert.rejects(async () => h.rt.checkNow(id, release.revision, 3), /subscription_terminal/);
   assert.equal((await h.rt.cancel(id)).sequence, original.length);
 });
 
@@ -350,9 +350,9 @@ test('a queued check persisted before any read claim survives reopening without 
   const h = await environment(t);
   const busy = await h.rt.createConfigured(until, 'occupy');
   const target = await h.rt.createConfigured(until, 'queued');
-  const id = target.watch_id;
+  const id = target.subscription_id;
   const gate = h.source.blockNext();
-  const first = h.rt.checkNow(busy.watch_id, busy.revision, 1);
+  const first = h.rt.checkNow(busy.subscription_id, busy.revision, 1);
   await gate.entered;
   try {
     const queued = await h.rt.checkNow(id, target.revision, 1);
@@ -377,14 +377,14 @@ test('a queued check persisted before any read claim survives reopening without 
 
 test('a manual request arriving during a scheduled read survives that earlier read and a restart', async t => {
   const h = await environment(t);
-  const watch = await h.rt.createConfigured({ ...until, interval_ms: 20, ...held }, 'already-reading');
-  const id = watch.watch_id;
+  const subscription = await h.rt.createConfigured({ ...until, interval_ms: 20, ...held }, 'already-reading');
+  const id = subscription.subscription_id;
   h.advance(20);
   const gate = h.source.blockNext();
   const scheduled = h.rt.tick();
   await gate.entered;
   try {
-    assert.equal((await h.rt.checkNow(id, watch.revision, 1)).state, 'queued');
+    assert.equal((await h.rt.checkNow(id, subscription.revision, 1)).state, 'queued');
     h.source.value = { phase: 'ready' };
   } finally {
     gate.release();
@@ -401,11 +401,11 @@ test('a manual request arriving during a scheduled read survives that earlier re
 
 test('a reclaimed manual lease rejects the stale completion from its former owner', async t => {
   const h = await environment(t);
-  const watch = await h.rt.createConfigured(until, 'lease');
-  const id = watch.watch_id;
+  const subscription = await h.rt.createConfigured(until, 'lease');
+  const id = subscription.subscription_id;
   h.source.value = { phase: 'ready' };
   const gate = h.source.blockNext();
-  const oldOwner = h.rt.checkNow(id, watch.revision, 1);
+  const oldOwner = h.rt.checkNow(id, subscription.revision, 1);
   await gate.entered;
   const newOwner = h.connect();
   let committed;
@@ -431,17 +431,17 @@ test('a predicate edit, cancellation or absolute deadline supersedes an in-fligh
   for (const transition of ['predicate', 'canceled', 'deadline']) {
     await t.test(transition, async t => {
       const h = await environment(t);
-      const watch = await h.rt.createConfigured({ ...until, ...held, deadline_ms: h.now() + 10 }, 'fence');
-      const id = watch.watch_id;
+      const subscription = await h.rt.createConfigured({ ...until, ...held, deadline_ms: h.now() + 10 }, 'fence');
+      const id = subscription.subscription_id;
       const before = saved(h.store, id);
       h.source.value = { phase: 'ready' };
       const gate = h.source.blockNext();
-      const pending = h.rt.checkNow(id, watch.revision, 1);
+      const pending = h.rt.checkNow(id, subscription.revision, 1);
       await gate.entered;
       const peer = h.connect();
       try {
         if (transition === 'predicate') {
-          await peer.rt.update(id, watch.revision, { version: 1, predicate: { path: '/phase', equals: 'next' } });
+          await peer.rt.update(id, subscription.revision, { version: 1, predicate: { path: '/phase', equals: 'next' } });
         } else if (transition === 'canceled') {
           assert.equal((await peer.rt.cancel(id)).state, 'canceled');
         } else {
@@ -469,36 +469,36 @@ test('a predicate edit, cancellation or absolute deadline supersedes an in-fligh
   }
 });
 
-test('a paused watch reaches its deadline even when no collection is due', async t => {
+test('a paused subscription reaches its deadline even when no collection is due', async t => {
   const h = await environment(t);
-  const watch = await h.rt.createConfigured({ ...until, ...held, deadline_ms: h.now() + 10 }, 'paused-deadline');
-  const id = watch.watch_id;
-  const pause = await h.rt.pause(id, watch.revision);
+  const subscription = await h.rt.createConfigured({ ...until, ...held, deadline_ms: h.now() + 10 }, 'paused-deadline');
+  const id = subscription.subscription_id;
+  const pause = await h.rt.pause(id, subscription.revision);
   h.advance(9);
   await h.rt.tick();
   assert.equal(h.rt.get(id).state, 'paused');
   h.advance(1);
   await assert.rejects(async () => h.rt.update(id, pause.revision, { version: 1, deadline_ms: null }),
-    /watch_terminal|revision_conflict/);
+    /subscription_terminal|revision_conflict/);
   const ended = h.rt.get(id);
   assert.equal(ended.state, 'deadline');
-  await assert.rejects(async () => h.rt.resume(id, ended.revision), /watch_terminal/);
+  await assert.rejects(async () => h.rt.resume(id, ended.revision), /subscription_terminal/);
   assert.deepEqual(h.rt.history(id).events.map(e => e.kind), ['deadline']);
   assert.equal(h.source.calls, 1);
 });
 
 test('manual reads respect event capacity and require a source that can be collected', async t => {
-  const h = await environment(t, { maxEventsPerWatch: 2 });
-  const watch = await h.rt.createConfigured({ ...changes, ...held }, 'capacity');
+  const h = await environment(t, { maxEventsPerSubscription: 2 });
+  const subscription = await h.rt.createConfigured({ ...changes, ...held }, 'capacity');
   h.source.value = { n: 1 };
-  await h.rt.checkNow(watch.watch_id, watch.revision, 1);
+  await h.rt.checkNow(subscription.subscription_id, subscription.revision, 1);
   h.source.value = { n: 2 };
-  await h.rt.checkNow(watch.watch_id, watch.revision, 2);
-  const ended = h.rt.get(watch.watch_id);
+  await h.rt.checkNow(subscription.subscription_id, subscription.revision, 2);
+  const ended = h.rt.get(subscription.subscription_id);
   assert.deepEqual([ended.state, ended.code, ended.sequence], ['error', 'capacity', 2]);
-  assert.deepEqual(h.rt.history(watch.watch_id).events.map(e => e.kind), ['changed', 'error']);
-  await assert.rejects(async () => h.rt.checkNow(watch.watch_id, ended.revision, 3), /watch_terminal/);
+  assert.deepEqual(h.rt.history(subscription.subscription_id).events.map(e => e.kind), ['changed', 'error']);
+  await assert.rejects(async () => h.rt.checkNow(subscription.subscription_id, ended.revision, 3), /subscription_terminal/);
   const push = await h.rt.createConfigured({ ...changes, mode: 'emitted', source_id: 'push' }, 'push');
-  await assert.rejects(async () => h.rt.checkNow(push.watch_id, push.revision, 1), /unsupported_control/);
-  assert.equal(h.rt.get(push.watch_id).manual_check, null);
+  await assert.rejects(async () => h.rt.checkNow(push.subscription_id, push.revision, 1), /unsupported_control/);
+  assert.equal(h.rt.get(push.subscription_id).manual_check, null);
 });

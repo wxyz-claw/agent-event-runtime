@@ -1,7 +1,7 @@
 {
-  "name": "agent-watch-runtime",
-  "version": "0.1.0",
-  "description": "Persistent watches and signed webhook delivery for local agents",
+  "name": "agent-event-runtime",
+  "version": "0.2.0",
+  "description": "Persistent subscriptions and signed webhook delivery for local agents",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -9,8 +9,8 @@
     "node": "^22.13.0 || ^24.0.0 || ^26.0.0"
   },
   "bin": {
-    "agent-watch": "./bin/watch.mjs",
-    "agent-watch-service": "./bin/service.mjs"
+    "agent-subscription": "./bin/subscription.mjs",
+    "agent-subscription-service": "./bin/subscription-service.mjs"
   },
   "exports": {
     ".": "./src/index.mjs",
@@ -28,6 +28,8 @@
   },
   "files": [
     "bin/service.mjs",
+    "bin/subscription-service.mjs",
+    "bin/subscription.mjs",
     "bin/watch.mjs",
     "docs/adapters.md",
     "docs/contract.md",

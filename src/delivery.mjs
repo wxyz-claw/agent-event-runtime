@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { MAX_EVENT_BYTES, validateEvent } from './sdk.mjs';
+import { MAX_EVENT_BYTES, validateEvent, eventSubscriptionId } from './sdk.mjs';
 
 const APP_ID = 0x41574942;
 const MAX_REPLY_BYTES = 4096;
@@ -36,6 +36,7 @@ function resolveRoute(routes, consumer) {
     const match = typeof url === 'string' && ROUTE.exec(url);
     if (!match || Number(match[1]) > 65535 || !safeId(consumer) || !safeId(keyId) || !validKey(key)) return null;
     const secret = Buffer.from(key);
+    // Keep this persisted domain stable so opening under the renamed protocol does not fence routes.
     const fingerprint = createHmac('sha256', secret)
       .update(`agent-watch-route-v1\n${consumer}\n${url}\n${keyId}\n`).digest('hex');
     const snapshot = { port: Number(match[1]), keyId, fingerprint };
@@ -59,8 +60,9 @@ export function syncDeliveryRoutes(store, routes, now = Date.now) {
   return snapshots;
 }
 
-function mac(key, consumer, keyId, timestamp, body) {
-  const prefix = `agent-watch-webhook-v1\n${consumer}\n${keyId}\n${timestamp}\n`;
+function mac(key, consumer, keyId, timestamp, body, version = 2) {
+  const tag = version === 1 ? 'agent-watch-webhook-v1' : 'agent-event-webhook-v2';
+  const prefix = `${tag}\n${consumer}\n${keyId}\n${timestamp}\n`;
   return createHmac('sha256', key).update(prefix).update(body).digest();
 }
 
@@ -166,14 +168,15 @@ export async function deliverOnce(store, routes, { now = Date.now, timeoutMs = 3
     outcome = { code: 'route_changed' };
   } else if (route) {
     let body;
+    let event;
     try {
       if (typeof claim.body !== 'string' && !(claim.body instanceof Uint8Array)) {
         throw new Error('invalid_event');
       }
       if (Buffer.byteLength(claim.body) > MAX_EVENT_BYTES) throw new Error('invalid_event');
       const bytes = Buffer.from(claim.body);
-      const event = parseEvent(bytes);
-      if (event.event_id !== claim.event_id || event.watch_id !== claim.watch_id ||
+      event = parseEvent(bytes);
+      if (event.event_id !== claim.event_id || eventSubscriptionId(event) !== (claim.subscription_id ?? claim.watch_id) ||
           event.sequence !== claim.sequence) throw new Error('invalid_event');
       body = bytes;
     } catch {
@@ -181,13 +184,15 @@ export async function deliverOnce(store, routes, { now = Date.now, timeoutMs = 3
     }
     if (body) {
       const timestamp = String(started);
+      const legacy = event.version === 1;
+      const headerPrefix = legacy ? 'x-watch-' : 'x-subscription-';
       response = await post(route.port, body, {
         'content-type': 'application/json',
         'content-length': body.length,
-        'x-watch-consumer': claim.consumer_id,
-        'x-watch-key-id': route.keyId,
-        'x-watch-timestamp': timestamp,
-        'x-watch-signature': mac(route.key, claim.consumer_id, route.keyId, timestamp, body).toString('hex'),
+        [`${headerPrefix}consumer`]: claim.consumer_id,
+        [`${headerPrefix}key-id`]: route.keyId,
+        [`${headerPrefix}timestamp`]: timestamp,
+        [`${headerPrefix}signature`]: mac(route.key, claim.consumer_id, route.keyId, timestamp, body, event.version).toString('hex'),
       }, timeoutMs);
     }
   }
@@ -306,7 +311,7 @@ export class Inbox {
     if (!safeId(consumerId) || !integer(limit, 1, 500)) throw new Error('invalid_request');
     return this.#db.prepare(`SELECT i.event_id,i.watch_id,i.sequence,j.attempts,j.code,j.available_at
       FROM jobs j JOIN inbox i USING(consumer_id,event_id) WHERE i.consumer_id=? AND j.state='dead'
-      ORDER BY i.watch_id,i.sequence LIMIT ?`).all(consumerId, limit).map(row => ({ ...row }));
+      ORDER BY i.watch_id,i.sequence LIMIT ?`).all(consumerId, limit).map(({watch_id,...row}) => ({...row,subscription_id:watch_id}));
   }
 
   /**
@@ -338,7 +343,9 @@ export class Inbox {
     }
     let event;
     try { event = parseEvent(body); } catch { return 'invalid'; }
-    const { event_id, watch_id, sequence, digest } = event;
+    const event_id = event.event_id;
+    const subscription_id = eventSubscriptionId(event);
+    const { sequence, digest } = event;
     const { maxAttempts, leaseMs, retryBaseMs, maxRows } = this.#policy;
     return atomic(this.#db, () => {
       const receipt = this.#db.prepare(
@@ -350,15 +357,15 @@ export class Inbox {
       // therefore completed and pruned, so a resend is a duplicate.
       const later = this.#db.prepare(`SELECT 1 FROM inbox i JOIN jobs j USING(consumer_id,event_id)
         WHERE i.consumer_id=? AND i.watch_id=? AND i.sequence>? AND j.state='done' LIMIT 1`
-      ).get(consumerId, watch_id, sequence);
+      ).get(consumerId, subscription_id, sequence);
       if (later) return 'duplicate';
       const occupied = this.#db.prepare(
         'SELECT 1 FROM inbox WHERE consumer_id=? AND watch_id=? AND sequence=?'
-      ).get(consumerId, watch_id, sequence);
+      ).get(consumerId, subscription_id, sequence);
       if (occupied) return 'conflict';
       if (this.#db.prepare('SELECT count(*) AS n FROM inbox').get().n >= maxRows) return 'full';
       this.#db.prepare('INSERT INTO inbox VALUES(?,?,?,?,?,?,?)')
-        .run(consumerId, event_id, watch_id, sequence, digest, body, now);
+        .run(consumerId, event_id, subscription_id, sequence, digest, body, now);
       this.#db.prepare(`INSERT INTO jobs
         (consumer_id,event_id,state,attempts,max_attempts,lease_ms,retry_base_ms,available_at,code)
         VALUES(?,?,'queued',0,?,?,?,?,'accepted')`)
@@ -375,7 +382,9 @@ export class Inbox {
       FROM inbox i JOIN jobs j USING(consumer_id,event_id)
       WHERE i.consumer_id=? AND i.event_id=?
     `).get(consumerId, eventId);
-    return row ? { ...row } : null;
+    if (!row) return null;
+    const {watch_id,...fields} = row;
+    return {...fields,subscription_id:watch_id};
   }
 
   summary(consumerId) {
@@ -482,11 +491,17 @@ export function createReceiver({ inbox, consumerId, keys, now = Date.now, maxSke
     if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(header(req, 'content-type') ?? '') ||
         req.headers['content-encoding'] !== undefined) return reply(res, 415);
     if (Number(req.headers['content-length']) > MAX_EVENT_BYTES) return reply(res, 413);
-    const keyId = header(req, 'x-watch-key-id');
-    const stamp = header(req, 'x-watch-timestamp');
-    const signature = header(req, 'x-watch-signature');
+    const hasV1 = ['x-watch-consumer','x-watch-key-id','x-watch-timestamp','x-watch-signature'].some(name => req.headers[name] !== undefined);
+    const hasV2 = ['x-subscription-consumer','x-subscription-key-id','x-subscription-timestamp','x-subscription-signature'].some(name => req.headers[name] !== undefined);
+    if (hasV1 === hasV2) return reply(res, 401);
+    const v2 = hasV2;
+    const headerPrefix = v2 ? 'x-subscription-' : 'x-watch-';
+    const protocolVersion = v2 ? 2 : 1;
+    const keyId = header(req, `${headerPrefix}key-id`);
+    const stamp = header(req, `${headerPrefix}timestamp`);
+    const signature = header(req, `${headerPrefix}signature`);
     const key = keys.get(keyId);
-    if (header(req, 'x-watch-consumer') !== consumerId || !safeId(keyId) || !validKey(key) ||
+    if (header(req, `${headerPrefix}consumer`) !== consumerId || !safeId(keyId) || !validKey(key) ||
         !/^(0|[1-9]\d{0,15})$/.test(stamp ?? '') || !Number.isSafeInteger(Number(stamp)) ||
         !/^[0-9a-f]{64}$/.test(signature ?? '')) return reply(res, 401);
     const chunks = [];
@@ -504,9 +519,12 @@ export function createReceiver({ inbox, consumerId, keys, now = Date.now, maxSke
         const received = instant(now);
         const body = Buffer.concat(chunks, size);
         if (Math.abs(received - Number(stamp)) > maxSkewMs ||
-            !timingSafeEqual(mac(key, consumerId, keyId, stamp, body), Buffer.from(signature, 'hex'))) {
+            !timingSafeEqual(mac(key, consumerId, keyId, stamp, body, protocolVersion), Buffer.from(signature, 'hex'))) {
           return reply(res, 401);
         }
+        let event;
+        try { event = parseEvent(body); } catch { return reply(res, 400); }
+        if (event.version !== protocolVersion) return reply(res, 401);
         const outcome = inbox.accept(consumerId, body, received);
         const status = { accepted: 202, duplicate: 200, conflict: 409, invalid: 400, full: 503 }[outcome];
         reply(res, status ?? 503);

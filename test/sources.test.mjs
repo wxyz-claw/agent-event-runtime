@@ -14,7 +14,7 @@ const context = (mode, checkpoint = {}) => ({now: NOW, mode, checkpoint});
 const hash = (data) => createHash('sha256').update(data).digest('hex');
 
 async function fixtures(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'watch-source-test-'));
+  const dir = await mkdtemp(join(tmpdir(), 'subscription-source-test-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   return dir;
 }

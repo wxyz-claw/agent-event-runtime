@@ -6,6 +6,7 @@ import { configSummary, normalizeConfig } from './configuration.mjs';
 
 const openStates = new Set(['active', 'paused']);
 const listedStates = new Set([...openStates, 'ready', 'canceled', 'deadline', 'error']);
+// These physical SQL identifiers stay stable so existing v5 stores open without renaming or copying rows.
 const manualFields = 'watch_id,operation_seq,revision,state,requested_ms,completed_ms,truth,coverage,code';
 const controlsSchema = `
   CREATE TABLE watch_configs (
@@ -70,15 +71,15 @@ function validBound(n, min, max) {
   return Number.isSafeInteger(n) && n >= min && n <= max;
 }
 
-export class WatchStore {
-  constructor(path, {maxWatches = 512, maxEventsPerWatch = 1024, maxAttempts = 6,
+export class SubscriptionStore {
+  constructor(path, {maxSubscriptions = 512, maxEventsPerSubscription = 1024, maxAttempts = 6,
     leaseMs = 10000, baseDelayMs = 250, maxDelayMs = 60000, retryJitterMs = 0} = {}) {
-    if (!validBound(maxWatches, 1, 10000) || !validBound(maxEventsPerWatch, 2, 10000) ||
+    if (!validBound(maxSubscriptions, 1, 10000) || !validBound(maxEventsPerSubscription, 2, 10000) ||
         !validBound(retryJitterMs, 0, 60000) || !validBound(maxAttempts, 1, 32) || !validBound(leaseMs, 1, 600000) ||
         !validBound(baseDelayMs, 1, 600000) || !validBound(maxDelayMs, baseDelayMs, 3600000)) {
       throw Error('invalid_request');
     }
-    Object.assign(this, {maxWatches,maxEventsPerWatch,maxAttempts,leaseMs,baseDelayMs,maxDelayMs,retryJitterMs});
+    Object.assign(this, {maxSubscriptions,maxEventsPerSubscription,maxAttempts,leaseMs,baseDelayMs,maxDelayMs,retryJitterMs});
     this.db = new DatabaseSync(path);
     try {
       this.db.exec('PRAGMA busy_timeout=2000');
@@ -116,7 +117,7 @@ export class WatchStore {
     }
   }
 
-  // Existing settled rows and finished watches start their retention clock at upgrade time.
+  // Existing settled rows and finished subscriptions start their retention clock at upgrade time.
   upgradeRetention() {
     const now = Date.now();
     this.db.exec(retentionSchema);
@@ -151,55 +152,59 @@ export class WatchStore {
       const existing = this.one('SELECT watch_id,definition FROM watches WHERE consumer_id=? AND request_id=?',consumer_id,request_id);
       if (existing) {
         if (existing.definition !== encoded) throw Error('request_conflict');
-        return {watch_id:existing.watch_id, created:false};
+        return {subscription_id:existing.watch_id, created:false};
       }
-      if (this.one('SELECT COUNT(*) AS n FROM watches').n >= this.maxWatches) throw Error('capacity');
+      if (this.one('SELECT COUNT(*) AS n FROM watches').n >= this.maxSubscriptions) throw Error('subscription_capacity');
       const watch_id = randomUUID();
       this.run('INSERT OR IGNORE INTO delivery_routes(consumer_id) VALUES (?)',consumer_id);
       this.run(`INSERT INTO watches(watch_id,consumer_id,request_id,source_id,mode,definition,deadline_ms,interval_ms,next_read_ms)
         VALUES (?,?,?,?,?,?,?,?,?)`,watch_id,consumer_id,request_id,source_id,mode,encoded,deadline_ms,interval_ms,scheduled ? now : null);
       const {request_id: _requestId,...fields} = definition;
       this.run('INSERT INTO watch_configs(watch_id,config) VALUES (?,?)', watch_id, canonical(normalizeConfig({version:1,...fields})));
-      return {watch_id, created:true};
+      return {subscription_id:watch_id, created:true};
     });
   }
 
-  get(watchId) {
+  get(subscriptionId) {
     // The config revision, manual receipt and delivery counters describe one committed snapshot.
-    if (this.inTransaction) return this.readStatus(watchId);
-    return this.transaction(() => this.readStatus(watchId),true);
+    if (this.inTransaction) return this.readStatus(subscriptionId);
+    return this.transaction(() => this.readStatus(subscriptionId),true);
   }
 
-  readStatus(watchId) {
+  readStatus(subscriptionId) {
     const row = this.one(`SELECT watch_id,source_id,consumer_id,mode,state,sequence,truth,coverage,authority,code,
       next_read_ms,deadline_ms,json_extract(checkpoint,'$.reads') AS reads,pruned_through,config,revision,delivery_enabled
-      FROM watches JOIN watch_configs USING(watch_id) WHERE watch_id=?`,watchId);
-    if (!row) throw Error('watch_not_found');
+      FROM watches JOIN watch_configs USING(watch_id) WHERE watch_id=?`,subscriptionId);
+    if (!row) throw Error('subscription_not_found');
     const delivery = {pending:0,running:0,accepted:0,dead:0};
     for (const item of this.db.prepare(`SELECT o.state,COUNT(*) AS n FROM outbox o JOIN events e USING(event_id)
-      WHERE e.watch_id=? GROUP BY o.state`).all(watchId)) delivery[item.state] = item.n;
+      WHERE e.watch_id=? GROUP BY o.state`).all(subscriptionId)) delivery[item.state] = item.n;
     const failure = this.one(`SELECT o.code,e.event_id,e.sequence,o.attempt,o.max_attempts FROM outbox o JOIN events e USING(event_id)
-      WHERE e.watch_id=? AND o.state='dead' ORDER BY e.sequence LIMIT 1`,watchId);
+      WHERE e.watch_id=? AND o.state='dead' ORDER BY e.sequence LIMIT 1`,subscriptionId);
     const next = this.one(`SELECT e.event_id,e.sequence,o.state,o.attempt,o.max_attempts,o.next_ms,o.lease_ms,o.code
-      FROM outbox o JOIN events e USING(event_id) WHERE e.watch_id=? AND o.state NOT IN ${settled} ORDER BY e.sequence LIMIT 1`,watchId);
-    const retained = this.one('SELECT COUNT(*) AS n FROM events WHERE watch_id=?',watchId).n;
+      FROM outbox o JOIN events e USING(event_id) WHERE e.watch_id=? AND o.state NOT IN ${settled} ORDER BY e.sequence LIMIT 1`,subscriptionId);
+    const retained = this.one('SELECT COUNT(*) AS n FROM events WHERE watch_id=?',subscriptionId).n;
     const route = this.one('SELECT paused FROM delivery_routes WHERE consumer_id=?',row.consumer_id);
     const {config,...status} = row;
-    return {...status,retained_events:retained,config_version:1,configuration:configSummary(JSON.parse(config)),delivery_enabled:Boolean(row.delivery_enabled),
-      manual_check:this.manualCheck(watchId),delivery,delivery_paused:route.paused === 1,delivery_head:next ? {...next} : null,
+    const {watch_id,...publicStatus} = status;
+    return {...publicStatus,subscription_id:watch_id,retained_events:retained,config_version:1,configuration:configSummary(JSON.parse(config)),delivery_enabled:Boolean(row.delivery_enabled),
+      manual_check:this.manualCheck(subscriptionId),delivery,delivery_paused:route.paused === 1,delivery_head:next ? {...next} : null,
       dead_letter:failure ? {...failure} : null};
   }
 
-  manualCheck(watchId) {
-    const row = this.one(`SELECT ${manualFields} FROM manual_checks WHERE watch_id=?`,watchId);
-    return row ? {...row} : null;
+  manualCheck(subscriptionId) {
+    const row = this.one(`SELECT ${manualFields} FROM manual_checks WHERE watch_id=?`,subscriptionId);
+    if (!row) return null;
+    const {watch_id,...fields} = row;
+    return {...fields,subscription_id:watch_id};
   }
 
-  controlRow(watchId) {
+  controlRow(subscriptionId) {
     const row = this.one(`SELECT w.*,c.config,c.revision FROM watches w JOIN watch_configs c USING(watch_id)
-      WHERE watch_id=?`,watchId);
-    if (!row) throw Error('watch_not_found');
-    return row;
+      WHERE watch_id=?`,subscriptionId);
+    if (!row) throw Error('subscription_not_found');
+    const {watch_id,...fields} = row;
+    return {...fields,subscription_id:watch_id};
   }
 
   list({after = '', limit = 20, state} = {}) {
@@ -211,47 +216,47 @@ export class WatchStore {
       authority,code,next_read_ms,deadline_ms,revision,delivery_enabled FROM watches JOIN watch_configs USING(watch_id)
       WHERE watch_id>? ${where} ORDER BY watch_id LIMIT ?`).all(...args);
     const has_more = rows.length > limit;
-    const watches = rows.slice(0,limit).map(row => ({...row,config_version:1,delivery_enabled:Boolean(row.delivery_enabled)}));
-    return {watches,has_more,next_cursor:has_more ? watches.at(-1).watch_id : null};
+    const subscriptions = rows.slice(0,limit).map(({watch_id,...row}) => ({...row,subscription_id:watch_id,config_version:1,delivery_enabled:Boolean(row.delivery_enabled)}));
+    return {subscriptions,has_more,next_cursor:has_more ? subscriptions.at(-1).subscription_id : null};
   }
 
-  bump(watchId) {
-    this.run('UPDATE watch_configs SET revision=revision+1 WHERE watch_id=?',watchId);
+  bump(subscriptionId) {
+    this.run('UPDATE watch_configs SET revision=revision+1 WHERE watch_id=?',subscriptionId);
   }
 
-  supersede(watchId,now) {
+  supersede(subscriptionId,now) {
     this.run(`UPDATE manual_checks SET state='superseded',token=NULL,completed_ms=?,code='superseded'
-      WHERE watch_id=? AND state IN ('queued','running')`,now,watchId);
+      WHERE watch_id=? AND state IN ('queued','running')`,now,subscriptionId);
   }
 
-  setPaused(watchId, revision, paused, scheduled, now) {
-    this.expire(now,watchId);
+  setPaused(subscriptionId, revision, paused, scheduled, now) {
+    this.expire(now,subscriptionId);
     return this.transaction(() => {
-      const row = this.controlRow(watchId);
-      if (!openStates.has(row.state)) throw Error('watch_terminal');
+      const row = this.controlRow(subscriptionId);
+      if (!openStates.has(row.state)) throw Error('subscription_terminal');
       if (row.revision !== revision) throw Error('revision_conflict');
       const state = paused ? 'paused' : 'active';
       if (row.state !== state) {
         this.run(`UPDATE watches SET state=?, next_read_ms=?, collect_token=NULL,collect_until_ms=NULL
-          WHERE watch_id=?`,state,!paused && scheduled ? now : null,watchId);
-        this.supersede(watchId,now);
-        this.bump(watchId);
+          WHERE watch_id=?`,state,!paused && scheduled ? now : null,subscriptionId);
+        this.supersede(subscriptionId,now);
+        this.bump(subscriptionId);
       }
-      return this.get(watchId);
+      return this.get(subscriptionId);
     });
   }
 
-  edit(watchId, revision, patch, scheduled, now) {
-    this.expire(now,watchId);
+  edit(subscriptionId, revision, patch, scheduled, now) {
+    this.expire(now,subscriptionId);
     return this.transaction(() => {
-      const row = this.controlRow(watchId);
+      const row = this.controlRow(subscriptionId);
       const changesObservation = ['predicate','interval_ms','deadline_ms'].some(key => Object.hasOwn(patch,key));
-      if (!openStates.has(row.state) && changesObservation) throw Error('watch_terminal');
+      if (!openStates.has(row.state) && changesObservation) throw Error('subscription_terminal');
       if (row.revision !== revision) throw Error('revision_conflict');
       const previous = JSON.parse(row.config);
       const config = normalizeConfig({...previous,...patch});
-      if (canonical(config) === canonical(previous)) return this.get(watchId);
-      this.run('UPDATE watch_configs SET config=?,revision=revision+1 WHERE watch_id=?',canonical(config),watchId);
+      if (canonical(config) === canonical(previous)) return this.get(subscriptionId);
+      this.run('UPDATE watch_configs SET config=?,revision=revision+1 WHERE watch_id=?',canonical(config),subscriptionId);
       const predicateChanged = config.mode === 'until' && canonical(config.predicate) !== canonical(previous.predicate);
       if (predicateChanged || config.interval_ms !== previous.interval_ms || config.deadline_ms !== previous.deadline_ms) {
         const canSchedule = row.state === 'active' && scheduled;
@@ -260,54 +265,54 @@ export class WatchStore {
           config.interval_ms !== previous.interval_ms ? now + config.interval_ms : row.next_read_ms;
         this.run(`UPDATE watches SET interval_ms=?,deadline_ms=?,next_read_ms=?,truth=?,
           collect_token=NULL,collect_until_ms=NULL WHERE watch_id=?`,config.interval_ms,config.deadline_ms,
-          canSchedule ? due : null,predicateChanged ? 'UNKNOWN' : row.truth,watchId);
-        this.supersede(watchId,now);
+          canSchedule ? due : null,predicateChanged ? 'UNKNOWN' : row.truth,subscriptionId);
+        this.supersede(subscriptionId,now);
         if (config.deadline_ms !== null && config.deadline_ms <= now) this.terminal(row,'deadline','deadline_reached',now,false);
       }
-      return this.get(watchId);
+      return this.get(subscriptionId);
     });
   }
 
-  queueCheck(watchId, revision, seq, scheduled, now) {
+  queueCheck(subscriptionId, revision, seq, scheduled, now) {
     // Expire before the command transaction so a rejected command cannot roll back a due deadline.
-    this.expire(now,watchId);
+    this.expire(now,subscriptionId);
     return this.transaction(() => {
-      const row = this.controlRow(watchId);
-      const previous = this.manualCheck(watchId);
+      const row = this.controlRow(subscriptionId);
+      const previous = this.manualCheck(subscriptionId);
       if (seq === previous?.operation_seq) {
         if (revision !== previous.revision) throw Error('revision_conflict');
         return previous;
       }
-      if (!openStates.has(row.state)) throw Error('watch_terminal');
+      if (!openStates.has(row.state)) throw Error('subscription_terminal');
       if (revision !== row.revision) throw Error('revision_conflict');
-      if (row.state === 'paused') throw Error('watch_paused');
+      if (row.state === 'paused') throw Error('subscription_paused');
       if (!scheduled) throw Error('unsupported_control');
       if (seq !== (previous?.operation_seq ?? 0) + 1) throw Error('operation_conflict');
       if (previous?.state === 'queued' || previous?.state === 'running') throw Error('check_pending');
       this.run(`INSERT INTO manual_checks(watch_id,operation_seq,revision,state,requested_ms) VALUES (?,?,?,'queued',?)
         ON CONFLICT(watch_id) DO UPDATE SET operation_seq=excluded.operation_seq, revision=excluded.revision,
         requested_ms=excluded.requested_ms,state='queued',token=NULL,completed_ms=NULL,truth=NULL,coverage=NULL,code=NULL`,
-        watchId,seq,revision,now);
-      this.run('UPDATE watches SET next_read_ms=? WHERE watch_id=?',now,watchId);
-      return this.manualCheck(watchId);
+        subscriptionId,seq,revision,now);
+      this.run('UPDATE watches SET next_read_ms=? WHERE watch_id=?',now,subscriptionId);
+      return this.manualCheck(subscriptionId);
     });
   }
 
-  history(watchId, {after_sequence = 0, limit = 20} = {}) {
+  history(subscriptionId, {after_sequence = 0, limit = 20} = {}) {
     if (!validBound(after_sequence,0,Number.MAX_SAFE_INTEGER) || !validBound(limit,1,50)) throw Error('invalid_request');
-    return this.transaction(() => this.readHistory(watchId,after_sequence,limit),true);
+    return this.transaction(() => this.readHistory(subscriptionId,after_sequence,limit),true);
   }
 
-  readHistory(watchId, after_sequence, limit) {
-    const watch = this.one('SELECT pruned_through FROM watches WHERE watch_id=?',watchId);
-    if (!watch) throw Error('watch_not_found');
+  readHistory(subscriptionId, after_sequence, limit) {
+    const watch = this.one('SELECT pruned_through FROM watches WHERE watch_id=?',subscriptionId);
+    if (!watch) throw Error('subscription_not_found');
     let bytes = 0;
     let next_sequence = after_sequence;
     let has_more = false;
     // Select the page boundaries before materializing immutable bodies. This
     // bounds both response bytes and temporary memory on every supported Node version.
     const sizes = this.db.prepare(`SELECT sequence,length(CAST(body AS BLOB)) AS bytes FROM events
-      WHERE watch_id=? AND sequence>? ORDER BY sequence LIMIT ?`).all(watchId,after_sequence,limit+1);
+      WHERE watch_id=? AND sequence>? ORDER BY sequence LIMIT ?`).all(subscriptionId,after_sequence,limit+1);
     for (const [index,row] of sizes.entries()) {
       if (index === limit || bytes + row.bytes > 64 * 1024 - 1024) {
         has_more = true;
@@ -317,14 +322,14 @@ export class WatchStore {
       bytes += row.bytes;
     }
     const events = this.db.prepare(`SELECT body FROM events WHERE watch_id=? AND sequence>? AND sequence<=?
-      ORDER BY sequence`).all(watchId,after_sequence,next_sequence).map(row => JSON.parse(row.body));
+      ORDER BY sequence`).all(subscriptionId,after_sequence,next_sequence).map(row => JSON.parse(row.body));
     // Retention removes settled history. A cursor at or below pruned_through skipped removed events.
     return {events,next_sequence,has_more,pruned_through:watch.pruned_through};
   }
 
   append(row, kind, evidence, now) {
     const sequence = row.sequence + 1;
-    const event = sealEvent({version:1,event_id:randomUUID(),watch_id:row.watch_id,sequence,kind,observed_at:now,evidence});
+    const event = sealEvent({version:2,event_id:randomUUID(),subscription_id:row.watch_id,sequence,kind,observed_at:now,evidence});
     const body = JSON.stringify(event);
     this.run('INSERT INTO events(event_id,watch_id,sequence,body) VALUES (?,?,?,?)',event.event_id,row.watch_id,sequence,body);
     const paused = this.one('SELECT paused FROM delivery_routes WHERE consumer_id=?',row.consumer_id).paused === 1;
@@ -342,34 +347,34 @@ export class WatchStore {
       WHERE watch_id=?`,kind,code,now,row.watch_id);
   }
 
-  cancel(watchId, now) {
+  cancel(subscriptionId, now) {
     return this.transaction(() => {
-      const row = this.one('SELECT * FROM watches WHERE watch_id=?',watchId);
-      if (!row) throw Error('watch_not_found');
+      const row = this.one('SELECT * FROM watches WHERE watch_id=?',subscriptionId);
+      if (!row) throw Error('subscription_not_found');
       if (openStates.has(row.state)) {
         if (row.deadline_ms !== null && now >= row.deadline_ms) this.terminal(row,'deadline','deadline_reached',now);
         else this.terminal(row,'canceled','canceled',now);
       }
-      return this.get(watchId);
+      return this.get(subscriptionId);
     });
   }
 
-  expire(now, watchId = null) {
+  expire(now, subscriptionId = null) {
     return this.transaction(() => {
-      const rows = watchId === null
+      const rows = subscriptionId === null
         ? this.db.prepare("SELECT * FROM watches WHERE state IN ('active','paused') AND deadline_ms<=? ORDER BY deadline_ms LIMIT 64").all(now)
-        : this.db.prepare("SELECT * FROM watches WHERE state IN ('active','paused') AND deadline_ms<=? AND watch_id=?").all(now,watchId);
+        : this.db.prepare("SELECT * FROM watches WHERE state IN ('active','paused') AND deadline_ms<=? AND watch_id=?").all(now,subscriptionId);
       for (const row of rows) this.terminal(row,'deadline','deadline_reached',now);
       return rows.length;
     });
   }
 
-  claimObservation(now, {watchId = null, skipSources = [], force = false, leaseMs = this.leaseMs} = {}) {
+  claimObservation(now, {subscriptionId = null, skipSources = [], force = false, leaseMs = this.leaseMs} = {}) {
     return this.transaction(() => {
       const terms = ["state='active'",'(deadline_ms IS NULL OR deadline_ms>?)','(collect_token IS NULL OR collect_until_ms<=?)'];
       const args = [now,now];
       if (!force) { terms.push('next_read_ms<=?'); args.push(now); }
-      if (watchId !== null) { terms.push('watch_id=?'); args.push(watchId); }
+      if (subscriptionId !== null) { terms.push('watch_id=?'); args.push(subscriptionId); }
       if (skipSources.length) {
         terms.push(`source_id NOT IN (${skipSources.map(() => '?').join(',')})`);
         args.push(...skipSources);
@@ -381,13 +386,14 @@ export class WatchStore {
       this.run('UPDATE watches SET collect_token=?,collect_until_ms=? WHERE watch_id=?',token,now+leaseMs,row.watch_id);
       this.run(`UPDATE manual_checks SET state='running',token=?
         WHERE watch_id=? AND state IN ('queued','running')`,token,row.watch_id);
-      return {...row,checkpoint:JSON.parse(row.checkpoint),token};
+      const {watch_id,...fields} = row;
+      return {...fields,subscription_id:watch_id,checkpoint:JSON.parse(row.checkpoint),token};
     });
   }
 
   apply(claim, obs, now, scheduled = true) {
     return this.transaction(() => {
-      const row = this.one("SELECT w.*,c.config FROM watches w JOIN watch_configs c USING(watch_id) WHERE watch_id=? AND collect_token=? AND state='active'",claim.watch_id,claim.token);
+      const row = this.one("SELECT w.*,c.config FROM watches w JOIN watch_configs c USING(watch_id) WHERE watch_id=? AND collect_token=? AND state='active'",claim.subscription_id ?? claim.watch_id,claim.token);
       if (!row) return false;
       if (row.deadline_ms !== null && now >= row.deadline_ms) {
         this.terminal(row,'deadline','deadline_reached',now);
@@ -442,7 +448,7 @@ export class WatchStore {
         // Reserve one event slot for a terminal outcome, including explicit capacity exhaustion.
         // The limit counts retained events, so retention lets a long-lived watch continue.
         if (kind && kind !== 'ready' &&
-            this.one('SELECT COUNT(*) AS n FROM events WHERE watch_id=?',row.watch_id).n >= this.maxEventsPerWatch - 1) {
+            this.one('SELECT COUNT(*) AS n FROM events WHERE watch_id=?',row.watch_id).n >= this.maxEventsPerSubscription - 1) {
           this.terminal(row,'error','capacity',now);
           return false;
         }
@@ -522,7 +528,8 @@ export class WatchStore {
         retry_cap_ms=CASE WHEN attempt=0 THEN ? ELSE retry_cap_ms END,
         retry_jitter_ms=CASE WHEN attempt=0 THEN ? ELSE retry_jitter_ms END WHERE event_id=?`,
         token,now+this.leaseMs,this.maxAttempts,this.baseDelayMs,this.maxDelayMs,this.retryJitterMs,row.event_id);
-      return {...row,attempt:row.attempt+1,token};
+      const {watch_id,...fields} = row;
+      return {...fields,subscription_id:watch_id,attempt:row.attempt+1,token};
     });
   }
 
@@ -550,6 +557,7 @@ export class WatchStore {
     if (!row) return false;
     const state = accepted ? 'accepted' : row.attempt >= row.max_attempts ? 'dead' : 'pending';
     const backoff = row.retry_base_ms * 2 ** (row.attempt-1);
+    // Keep this derivation domain fixed: changing it would move persisted retry times after reopen.
     const jitter = row.retry_jitter_ms === 0 ? 0 : createHash('sha256')
       .update(`watch-retry-v1/${claim.event_id}/${row.attempt}`).digest().readUInt32BE() % (row.retry_jitter_ms + 1);
     const delay = Math.min(row.retry_cap_ms,Math.max(backoff + jitter,retryAfterMs));
@@ -561,37 +569,37 @@ export class WatchStore {
   // Operator recovery for exhausted deliveries. Each dead row on the watch returns to pending
   // with a fresh attempt budget under the current policy, in its original sequence order.
   // The event ID, digest and bytes are unchanged, so the receiver deduplicates a prior commit.
-  redrive(watchId, now, eventId = null) {
+  redrive(subscriptionId, now, eventId = null) {
     return this.transaction(() => {
-      if (!this.one('SELECT 1 FROM watches WHERE watch_id=?',watchId)) throw Error('watch_not_found');
+      if (!this.one('SELECT 1 FROM watches WHERE watch_id=?',subscriptionId)) throw Error('subscription_not_found');
       const filter = eventId === null ? '' : 'AND event_id=?';
-      const args = eventId === null ? [now,watchId] : [now,watchId,eventId];
+      const args = eventId === null ? [now,subscriptionId] : [now,subscriptionId,eventId];
       const {changes} = this.run(`UPDATE outbox SET state='pending',attempt=0,token=NULL,lease_ms=NULL,next_ms=?,
         code='operator_redriven' WHERE state='dead' AND event_id IN (SELECT event_id FROM events WHERE watch_id=?) ${filter}`,
         ...args);
       if (eventId !== null && changes === 0) throw Error('not_dead_letter');
-      return {redriven:changes,status:this.get(watchId)};
+      return {redriven:changes,status:this.get(subscriptionId)};
     });
   }
 
-  // Remove history whose delivery settled before the cutoff, then finished watches whose
+  // Remove history whose delivery settled before the cutoff, then finished subscriptions whose
   // deliveries have all settled. Undelivered, dead and paused rows are never removed.
-  // Each call does bounded work. Removing a finished watch releases its request identity.
+  // Each call does bounded work. Removing a finished subscription releases its request identity.
   prune(now, retentionMs, limit = 256) {
     if (!validBound(retentionMs,0,Number.MAX_SAFE_INTEGER) || !validBound(limit,1,10000)) throw Error('invalid_request');
     const cutoff = now - retentionMs;
     return this.transaction(() => {
-      const watches = this.db.prepare(`SELECT watch_id FROM watches w
+      const subscriptions = this.db.prepare(`SELECT watch_id FROM watches w
         WHERE state IN (${terminalStates.map(() => '?').join(',')}) AND ended_ms<=?
         AND NOT EXISTS (SELECT 1 FROM events e JOIN outbox o USING(event_id)
           WHERE e.watch_id=w.watch_id AND (o.state NOT IN ${settled} OR o.settled_ms>?))
         ORDER BY ended_ms LIMIT ?`).all(...terminalStates,cutoff,cutoff,limit).map(row => row.watch_id);
       let events = 0;
-      for (const watchId of watches) {
-        this.run('DELETE FROM outbox WHERE event_id IN (SELECT event_id FROM events WHERE watch_id=?)',watchId);
-        events += this.run('DELETE FROM events WHERE watch_id=?',watchId).changes;
-        for (const table of ['emitted','manual_checks','watch_configs']) this.run(`DELETE FROM ${table} WHERE watch_id=?`,watchId);
-        this.run('DELETE FROM watches WHERE watch_id=?',watchId);
+      for (const subscriptionId of subscriptions) {
+        this.run('DELETE FROM outbox WHERE event_id IN (SELECT event_id FROM events WHERE watch_id=?)',subscriptionId);
+        events += this.run('DELETE FROM events WHERE watch_id=?',subscriptionId).changes;
+        for (const table of ['emitted','manual_checks','watch_configs']) this.run(`DELETE FROM ${table} WHERE watch_id=?`,subscriptionId);
+        this.run('DELETE FROM watches WHERE watch_id=?',subscriptionId);
       }
       const rows = this.db.prepare(`SELECT e.event_id,e.watch_id,e.sequence FROM outbox o JOIN events e USING(event_id)
         WHERE o.state IN ${settled} AND o.settled_ms<=? ORDER BY o.settled_ms LIMIT ?`).all(cutoff,limit);
@@ -600,7 +608,7 @@ export class WatchStore {
         this.run('DELETE FROM events WHERE event_id=?',row.event_id);
         this.run('UPDATE watches SET pruned_through=max(pruned_through,?) WHERE watch_id=?',row.sequence,row.watch_id);
       }
-      return {watches:watches.length,events:events + rows.length};
+      return {subscriptions:subscriptions.length,events:events + rows.length};
     });
   }
 }

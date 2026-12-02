@@ -91,7 +91,7 @@ a:focus-visible, button:focus-visible { outline: 3px solid #83a932; outline-offs
 .trace-label { color: #9eb77a; }
 .trace-line code { color: #e3e9df; }
 .trace-line .trace-dim { color: #819087; }
-.watch-modes { max-width: 1200px; margin: 0 auto; padding: 55px 32px 74px; border-top: 1px solid var(--line); }
+.subscription-modes { max-width: 1200px; margin: 0 auto; padding: 55px 32px 74px; border-top: 1px solid var(--line); }
 .section-heading { max-width: 660px; margin-bottom: 28px; }
 .section-heading h2 { margin: 0 0 10px; font: 700 clamp(1.8rem, 3vw, 2.4rem)/1.2 var(--display); letter-spacing: -.05em; }
 .section-heading p { margin: 0; color: var(--muted); }
@@ -125,7 +125,7 @@ a:focus-visible, button:focus-visible { outline: 3px solid #83a932; outline-offs
   .hero { padding: 57px 22px 55px; grid-template-columns: 1fr; gap: 42px; }
   .hero h1 { font-size: clamp(3rem, 12vw, 4.6rem); }
   .trace { max-width: 560px; }
-  .watch-modes, .guide-links { padding: 44px 22px 55px; }
+  .subscription-modes, .guide-links { padding: 44px 22px 55px; }
   .mode-grid { grid-template-columns: 1fr; }
   .quickstart-inner { padding: 44px 22px; grid-template-columns: 1fr; gap: 25px; }
   .trace-line { grid-template-columns: 78px minmax(0, 1fr); gap: 9px; }

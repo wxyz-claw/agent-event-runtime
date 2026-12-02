@@ -19,7 +19,7 @@ test('full configurations normalize equivalent omissions, null deadlines, and ex
   assert.equal(normalizeConfig({ ...base, interval_ms: 30 }, 250).interval_ms, 30);
 });
 
-test('watch mode determines the required predicate and summaries bind its exact semantics', () => {
+test('subscription mode determines the required predicate and summaries bind its exact semantics', () => {
   const summary = configSummary(until);
   assert.deepEqual(summary, {
     ...base, mode: 'until', interval_ms: 1000, deadline_ms: null, delivery: { enabled: true },

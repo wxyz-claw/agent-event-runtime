@@ -78,7 +78,7 @@ export interface EventEvidence {
   code?: DiagnosticCode;
 }
 
-export interface EventFields {
+export interface LegacyEventFields {
   version: 1;
   event_id: string;
   watch_id: string;
@@ -87,9 +87,19 @@ export interface EventFields {
   observed_at: number;
   evidence: EventEvidence;
 }
+export interface EventFields {
+  version: 2;
+  event_id: string;
+  subscription_id: string;
+  sequence: number;
+  kind: 'ready' | 'changed' | 'emitted' | 'deadline' | 'canceled' | 'error';
+  observed_at: number;
+  evidence: EventEvidence;
+}
 
 type Frozen<T> = T extends object ? { readonly [K in keyof T]: Frozen<T[K]> } : T;
-export type WatchEvent = Frozen<EventFields & { digest: string }>;
+export type SubscriptionEvent = Frozen<(EventFields | LegacyEventFields) & { digest: string }>;
+export type LegacyEvent = Frozen<LegacyEventFields & { digest: string }>;
 
 export const MAX_EVENT_BYTES: 32768;
 export const MAX_VALUE_BYTES: 65536;
@@ -100,5 +110,6 @@ export function isAuthoritativeObservation(observation: Observation): boolean;
 export function validatePredicate(raw: unknown): Predicate;
 export function evaluatePredicate(value: unknown, predicate: Predicate): Truth;
 export function diffEvidence(before: JsonValue, after: JsonValue, options?: { publicPaths?: readonly string[] | ReadonlySet<string> }): DiffEvidence;
-export function sealEvent(fields: EventFields): WatchEvent;
-export function validateEvent(raw: unknown): WatchEvent;
+export function sealEvent(fields: EventFields): Frozen<EventFields & { digest: string }>;
+export function validateEvent(raw: unknown): SubscriptionEvent;
+export function eventSubscriptionId(event: SubscriptionEvent): string;

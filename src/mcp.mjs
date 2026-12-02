@@ -1,4 +1,5 @@
 import { pipeline } from 'node:stream/promises';
+import manifest from '../package.json' with { type: 'json' };
 import { normalizeConfig, normalizePatch } from './configuration.mjs';
 import { canonical, validatePredicate } from './sdk.mjs';
 
@@ -7,9 +8,9 @@ const maxFrameBytes = 64 * 1024;
 const identifier = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' };
 const idPattern = new RegExp(identifier.pattern);
 const fixedErrors = new Set([
-  'invalid_request', 'source_not_found', 'consumer_not_found', 'watch_not_found',
-  'request_conflict', 'capacity', 'store_error', 'revision_conflict', 'watch_terminal',
-  'watch_paused', 'operation_conflict', 'check_pending', 'unsupported_control', 'not_dead_letter',
+  'invalid_request', 'source_not_found', 'consumer_not_found', 'subscription_not_found',
+  'request_conflict', 'capacity', 'store_error', 'revision_conflict', 'subscription_terminal',
+  'subscription_paused', 'operation_conflict', 'check_pending', 'unsupported_control', 'not_dead_letter',
 ]);
 const createProperties = {
   source_id: { ...identifier, description: 'Registered source identifier.' },
@@ -37,12 +38,12 @@ function objectSchema(properties, required) {
 const createFields = ['source_id', 'consumer_id', 'request_id'];
 const createSchema = objectSchema(createProperties, createFields);
 const untilSchema = objectSchema({ ...createProperties, predicate: predicateSchema }, [...createFields, 'predicate']);
-const existingSchema = objectSchema({ watch_id: identifier }, ['watch_id']);
+const existingSchema = objectSchema({ subscription_id: identifier }, ['subscription_id']);
 const historySchema = objectSchema({
-  watch_id: identifier,
+  subscription_id: identifier,
   after_sequence: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, default: 0, description: 'Last sequence already read.' },
   limit: { type: 'integer', minimum: 1, maximum: 50, default: 20, description: 'Maximum events in this page.' },
-}, ['watch_id']);
+}, ['subscription_id']);
 
 const configVersion = { type: 'integer', const: 1 };
 const editable = {
@@ -65,12 +66,12 @@ const patchSchema = {
   minProperties: 2,
 };
 const revisionFields = {
-  watch_id: identifier,
-  expected_revision: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Revision read from watch status.' },
+  subscription_id: identifier,
+  expected_revision: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Revision read from subscription status.' },
 };
-const revisionSchema = objectSchema(revisionFields, ['watch_id', 'expected_revision']);
+const revisionSchema = objectSchema(revisionFields, ['subscription_id', 'expected_revision']);
 const listSchema = objectSchema({
-  after: { ...identifier, description: 'Exclusive watch ID cursor from the previous page.' },
+  after: { ...identifier, description: 'Exclusive subscription ID cursor from the previous page.' },
   limit: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
   state: { type: 'string', enum: ['active', 'paused', 'ready', 'deadline', 'error', 'canceled'] },
 }, []);
@@ -80,40 +81,40 @@ function tool(name, description, inputSchema, run) {
 }
 
 const tools = [
-  tool('watch_until', 'Observe a registered source until an authoritative snapshot satisfies the predicate.', untilSchema,
+  tool('subscribe_ready', 'Subscribe to readiness. Return the subscription after the initial check and deliver a ready event when the predicate matches.', untilSchema,
     (runtime, args) => runtime.create('until', args)),
-  tool('watch_changes', 'Compare reliable snapshots and deliver observed changes.', createSchema,
+  tool('subscribe_changes', 'Subscribe to observed changes. Baseline the first reliable snapshot and deliver subsequent differences.', createSchema,
     (runtime, args) => runtime.create('changes', args)),
-  tool('watch_emitted', 'Deliver source-emitted events with durable source identity.', createSchema,
+  tool('subscribe_events', 'Subscribe to discrete source events and deduplicate replays by their stable identity.', createSchema,
     (runtime, args) => runtime.create('emitted', args)),
-  tool('get_watch', 'Read watch status and delivery diagnostics.', existingSchema,
-    (runtime, { watch_id }) => runtime.get(watch_id)),
-  tool('cancel_watch', 'Cancel an active or paused watch.', existingSchema,
-    (runtime, { watch_id }) => runtime.cancel(watch_id)),
-  tool('read_events', 'Read a page of committed events in per-watch sequence order.', historySchema,
-    (runtime, { watch_id, after_sequence = 0, limit = 20 }) => runtime.history(watch_id, { after_sequence, limit })),
-  tool('create_watch', 'Create a watch from a versioned configuration using a stable request ID.',
+  tool('get_subscription', 'Read subscription status and delivery diagnostics.', existingSchema,
+    (runtime, { subscription_id }) => runtime.get(subscription_id)),
+  tool('cancel_subscription', 'Cancel an active or paused subscription.', existingSchema,
+    (runtime, { subscription_id }) => runtime.cancel(subscription_id)),
+  tool('read_events', 'Read a page of committed events in per-subscription sequence order.', historySchema,
+    (runtime, { subscription_id, after_sequence = 0, limit = 20 }) => runtime.history(subscription_id, { after_sequence, limit })),
+  tool('create_subscription', 'Create a subscription from a versioned configuration using a stable request ID.',
     objectSchema({ config: configSchema, request_id: createProperties.request_id }, ['config', 'request_id']),
     (runtime, { config, request_id }) => runtime.createConfigured(config, request_id)),
-  tool('preview_watch', 'Preview the proposed configuration for a new or existing watch.',
-    objectSchema({ config: configSchema, watch_id: identifier }, ['config']),
-    (runtime, { config, watch_id }) => runtime.preview(config, watch_id)),
-  tool('list_watches', 'List watch status in ascending watch ID order, optionally filtered by state.', listSchema,
+  tool('preview_subscription', 'Preview the proposed configuration for a new or existing subscription.',
+    objectSchema({ config: configSchema, subscription_id: identifier }, ['config']),
+    (runtime, { config, subscription_id }) => runtime.preview(config, subscription_id)),
+  tool('list_subscriptions', 'List subscription status in ascending subscription ID order, optionally filtered by state.', listSchema,
     (runtime, args) => runtime.list(args)),
-  tool('pause_watch', 'Pause collection at the expected watch revision.', revisionSchema,
-    (runtime, { watch_id, expected_revision }) => runtime.pause(watch_id, expected_revision)),
-  tool('resume_watch', 'Resume collection at the expected watch revision.', revisionSchema,
-    (runtime, { watch_id, expected_revision }) => runtime.resume(watch_id, expected_revision)),
-  tool('update_watch', 'Apply a versioned edit to a watch at its expected revision.',
-    objectSchema({ ...revisionFields, patch: patchSchema }, ['watch_id', 'expected_revision', 'patch']),
-    (runtime, { watch_id, expected_revision, patch }) => runtime.update(watch_id, expected_revision, patch)),
+  tool('pause_subscription', 'Pause collection at the expected subscription revision.', revisionSchema,
+    (runtime, { subscription_id, expected_revision }) => runtime.pause(subscription_id, expected_revision)),
+  tool('resume_subscription', 'Resume collection at the expected subscription revision.', revisionSchema,
+    (runtime, { subscription_id, expected_revision }) => runtime.resume(subscription_id, expected_revision)),
+  tool('update_subscription', 'Apply a versioned edit to a subscription at its expected revision.',
+    objectSchema({ ...revisionFields, patch: patchSchema }, ['subscription_id', 'expected_revision', 'patch']),
+    (runtime, { subscription_id, expected_revision, patch }) => runtime.update(subscription_id, expected_revision, patch)),
   tool('check_now', 'Request one immediate check. Reuse the operation sequence when retrying that request.',
     objectSchema({ ...revisionFields, operation_seq: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } },
-      ['watch_id', 'expected_revision', 'operation_seq']),
-    (runtime, { watch_id, expected_revision, operation_seq }) => runtime.checkNow(watch_id, expected_revision, operation_seq)),
-  tool('redrive_delivery', 'Requeue exhausted deliveries on a watch with a fresh attempt budget. Omit event_id to requeue every dead letter.',
-    objectSchema({ watch_id: identifier, event_id: { ...identifier, description: 'One dead-letter event ID from get_watch.' } }, ['watch_id']),
-    (runtime, { watch_id, event_id = null }) => runtime.redrive(watch_id, { event_id })),
+      ['subscription_id', 'expected_revision', 'operation_seq']),
+    (runtime, { subscription_id, expected_revision, operation_seq }) => runtime.checkNow(subscription_id, expected_revision, operation_seq)),
+  tool('redrive_delivery', 'Requeue exhausted deliveries on a subscription with a fresh attempt budget. Omit event_id to requeue every dead letter.',
+    objectSchema({ subscription_id: identifier, event_id: { ...identifier, description: 'One dead-letter event ID from get_subscription.' } }, ['subscription_id']),
+    (runtime, { subscription_id, event_id = null }) => runtime.redrive(subscription_id, { event_id })),
 ];
 const definitions = tools.map(tool => tool.definition);
 const byName = new Map(tools.map(tool => [tool.definition.name, tool]));
@@ -173,7 +174,7 @@ async function callTool(runtime, tool, args) {
   }
   try {
     const status = await tool.run(runtime, validated);
-    if (status === null || status === undefined) return toolResult({ error: 'watch_not_found' }, true);
+    if (status === null || status === undefined) return toolResult({ error: 'subscription_not_found' }, true);
     if (!isObject(status)) return toolResult({ error: 'store_error' }, true);
     return toolResult(status);
   } catch (err) {
@@ -221,7 +222,7 @@ async function respond(runtime, session, message) {
     return result({
       protocolVersion: versions.includes(params.protocolVersion) ? params.protocolVersion : versions[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'agent-watch-runtime', version: '0.1.0' },
+      serverInfo: { name: manifest.name, version: manifest.version },
     });
   }
   if (session.phase !== 'ready') return errorResponse(id, -32002, 'Session initialization required');

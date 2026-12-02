@@ -196,7 +196,7 @@ if (process.argv[1] && lstatSync(process.argv[1], { throwIfNoEntry: false }) &&
   try {
     const args = process.argv.slice(2);
     if (args.length > 1 || (args.length && !/^--(?:tracked|export|package|quality-gate)$/.test(args[0]))) fail('invalid-mode');
-    const result = args[0] === '--quality-gate' ? checkQualityGate(process.env.WATCH_CI_RESULTS) :
+    const result = args[0] === '--quality-gate' ? checkQualityGate(process.env.EVENT_RUNTIME_CI_RESULTS) :
       checkStatic(root, args.length ? args[0].slice(2) : 'auto');
     console.log(JSON.stringify(result));
   } catch (error) {

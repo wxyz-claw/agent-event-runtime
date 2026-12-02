@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const manifest = JSON.parse(await readFile(join(root,'package.json'),'utf8'));
-const dir = await mkdtemp(join(tmpdir(),'watch-pack-'));
+const dir = await mkdtemp(join(tmpdir(),'subscription-pack-'));
 try {
   const app = join(dir,'consumer');
   await mkdir(app);
@@ -28,38 +28,42 @@ try {
   run('npm',['install','--no-save','--no-package-lock',join(dir,tar.filename)],app);
   run(process.execPath,['--input-type=module','-e',`
     import assert from 'node:assert/strict';
-    import {WatchStore,WatchRuntime,Inbox} from 'agent-watch-runtime';
-    import {normalizeConfig,normalizePatch,configSummary} from 'agent-watch-runtime/configuration';
-    import {validatePredicate} from 'agent-watch-runtime/sdk';
-    import {syntheticSource} from 'agent-watch-runtime/sources';
-    import {serveStdio} from 'agent-watch-runtime/mcp';
-    import {deliverOnce} from 'agent-watch-runtime/delivery';
-    for (const fn of [WatchStore,WatchRuntime,Inbox,syntheticSource,serveStdio,deliverOnce]) assert.equal(typeof fn,'function');
+    import {SubscriptionStore,SubscriptionRuntime,Inbox} from 'agent-event-runtime';
+    import {normalizeConfig,normalizePatch,configSummary} from 'agent-event-runtime/configuration';
+    import {validatePredicate} from 'agent-event-runtime/sdk';
+    import {syntheticSource} from 'agent-event-runtime/sources';
+    import {serveStdio} from 'agent-event-runtime/mcp';
+    import {deliverOnce} from 'agent-event-runtime/delivery';
+    for (const fn of [SubscriptionStore,SubscriptionRuntime,Inbox,syntheticSource,serveStdio,deliverOnce]) assert.equal(typeof fn,'function');
     assert.equal(configSummary(normalizeConfig({version:1,mode:'changes',source_id:'fixture',consumer_id:'worker'})).version,1);
     assert.deepEqual(normalizePatch({version:1,delivery:{enabled:false}}).delivery,{enabled:false});
     assert.deepEqual(validatePredicate({path:'',equals:true}),{path:'',equals:true});
   `],app);
-  const executable = join(app,'node_modules','.bin','agent-watch');
+  const executable = join(app,'node_modules','.bin','agent-subscription');
   const init = JSON.parse(run(executable,['init',join(dir,'state')],app));
   assert.equal(init.state,'initialized');
-  const service = join(app,'node_modules','.bin','agent-watch-service');
+  const service = join(app,'node_modules','.bin','agent-subscription-service');
   const usage = spawnSync(service,[],{cwd:app,env,encoding:'utf8',timeout:10000});
-  assert.match(usage.stderr,/Usage: agent-watch-service/);
+  assert.match(usage.stderr,/Usage: agent-subscription-service/);
   const idle = spawnSync(executable,['health',join(dir,'state')],{cwd:app,env,encoding:'utf8',timeout:10000});
   assert.equal(idle.status,1);
   assert.equal(JSON.parse(idle.stdout).healthy,false);
-  const installed = join(app,'node_modules','agent-watch-runtime');
+  const installed = join(app,'node_modules','agent-event-runtime');
   run(process.execPath,['scripts/check-static.mjs','--package'],installed);
   const input = [
     {jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'fixture',version:'1'}}},
     {jsonrpc:'2.0',method:'notifications/initialized'},
     {jsonrpc:'2.0',id:2,method:'tools/list',params:{}},
   ].map(message => JSON.stringify(message)).join('\n') + '\n';
-  const replies = execFileSync(process.execPath,[join(installed,'bin','watch.mjs'),'serve',join(dir,'state')],
+  const replies = execFileSync(process.execPath,[join(installed,'bin','subscription.mjs'),'serve',join(dir,'state')],
     {cwd:app,env,input,encoding:'utf8',timeout:15000}).trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(replies.find(message => message.id === 1)?.result?.protocolVersion,'2025-11-25');
-  assert.ok(replies.find(message => message.id === 2)?.result?.tools.some(tool => tool.name === 'check_now'));
+  const initialized = replies.find(message => message.id === 1).result;
+  assert.equal(initialized.protocolVersion,'2025-11-25');
+  assert.deepEqual(initialized.serverInfo,{name:'agent-event-runtime',version:manifest.version});
+  const tools = replies.find(message => message.id === 2).result.tools.map(tool => tool.name);
+  for (const name of ['subscribe_ready','subscribe_changes','subscribe_events','check_now']) assert.ok(tools.includes(name));
   const demo = JSON.parse(run(process.execPath,['examples/demo.mjs'],installed));
+  assert.equal(typeof demo.subscription_id,'string');
   assert.deepEqual([demo.sequence,demo.accepted,demo.processed],[1,1,1]);
   console.log(JSON.stringify({package:manifest.name,files:actual.length,integrity:tar.integrity,
     install:'offline',accepted:demo.accepted,processed:demo.processed}));

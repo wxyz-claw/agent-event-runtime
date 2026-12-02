@@ -1,5 +1,5 @@
-title: Agent Watch Runtime
-description: Persistent watches over MCP with signed webhook delivery to a durable inbox.
+title: Agent Event Runtime
+description: Persistent subscriptions over MCP with signed webhook delivery to a durable inbox.
 plugins:
   - jekyll-optional-front-matter
   - jekyll-relative-links

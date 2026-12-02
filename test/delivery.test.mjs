@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createReceiver, deliverOnce, Inbox, syncDeliveryRoutes } from '../src/delivery.mjs';
-import { MAX_EVENT_BYTES, sealEvent } from '../src/sdk.mjs';
+import { digest, MAX_EVENT_BYTES, sealEvent, validateEvent } from '../src/sdk.mjs';
 
 const NOW = 1_700_000_000_000;
 const CONSUMER = 'sample-worker';
 const makeEvent = (fields = {}) => sealEvent({
-  version: 1, event_id: randomUUID(), watch_id: randomUUID(), sequence: 1,
+  version: 2, event_id: randomUUID(), subscription_id: randomUUID(), sequence: 1,
   kind: 'changed', observed_at: NOW, evidence: {}, ...fields,
 });
 const bytes = event => Buffer.from(JSON.stringify(event));
@@ -72,7 +72,7 @@ function outbox(event) {
     claimDelivery() {
       if (outcomes.at(-1)?.accepted) return null;
       return {
-        event_id: event.event_id, watch_id: event.watch_id, sequence: event.sequence,
+        event_id: event.event_id, subscription_id: event.subscription_id, sequence: event.sequence,
         consumer_id: CONSUMER, body: bytes(event), attempt: outcomes.length + 1, token: randomUUID(),
       };
     },
@@ -82,15 +82,20 @@ function outbox(event) {
 
 function signedPost(port, body, key, overrides = {}) {
   const { consumer = CONSUMER, keyId = 'test-key', timestamp = NOW, headers = {} } = overrides;
+  let version = 2;
+  try { version = JSON.parse(body).version; } catch {}
+  const legacy = version === 1;
+  const headerPrefix = legacy ? 'x-watch-' : 'x-subscription-';
+  const protocol = legacy ? 'agent-watch-webhook-v1' : 'agent-event-webhook-v2';
   const signature = createHmac('sha256', key)
-    .update(`agent-watch-webhook-v1\n${consumer}\n${keyId}\n${timestamp}\n`)
+    .update(`${protocol}\n${consumer}\n${keyId}\n${timestamp}\n`)
     .update(body).digest('hex');
   return new Promise((resolve, reject) => {
     const req = request({
       hostname: '127.0.0.1', port, method: 'POST', path: '/inbox', agent: false,
       headers: {
-        'content-type': 'application/json', 'x-watch-consumer': consumer,
-        'x-watch-timestamp': timestamp, 'x-watch-key-id': keyId, 'x-watch-signature': signature,
+        'content-type': 'application/json', [`${headerPrefix}consumer`]: consumer,
+        [`${headerPrefix}timestamp`]: timestamp, [`${headerPrefix}key-id`]: keyId, [`${headerPrefix}signature`]: signature,
         'content-length': body.length, ...headers,
       },
     }, res => {
@@ -111,8 +116,8 @@ function observeWire(server) {
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => rows.push({
-      body: Buffer.concat(chunks), keyId: req.headers['x-watch-key-id'],
-      timestamp: req.headers['x-watch-timestamp'],
+      body: Buffer.concat(chunks), keyId: req.headers['x-subscription-key-id'],
+      timestamp: req.headers['x-subscription-timestamp'],
     }));
   });
   return rows;
@@ -177,6 +182,7 @@ test('receiver authenticates and bounds each body before acceptance and keeps di
     [body, key, { timestamp: NOW - 300_001 }, 401],
     [body, key, { timestamp: NOW + 300_001 }, 401],
     [body, key, { keyId: 'missing-key' }, 401],
+    [body, key, { headers: {'x-watch-signature':'0'.repeat(64)} }, 401],
     [bytes({ ...event, digest: '0'.repeat(64) }), key, {}, 400],
     [Buffer.from([255]), key, {}, 400],
     [Buffer.alloc(MAX_EVENT_BYTES + 1), key, {}, 413],
@@ -185,13 +191,33 @@ test('receiver authenticates and bounds each body before acceptance and keeps di
   }
   assert.equal(inbox.status(CONSUMER, event.event_id), null);
   assert.deepEqual(await signedPost(port, body, key), { status: 202, response: '' });
-  const conflict = makeEvent({ event_id: event.event_id, watch_id: event.watch_id, sequence: 2 });
-  const occupied = makeEvent({ watch_id: event.watch_id, sequence: 1 });
+  const conflict = makeEvent({ event_id: event.event_id, subscription_id: event.subscription_id, sequence: 2 });
+  const occupied = makeEvent({ subscription_id: event.subscription_id, sequence: 1 });
   assert.equal((await signedPost(port, bytes(conflict), key)).status, 409);
   assert.equal((await signedPost(port, bytes(occupied), key)).status, 409);
   assert.equal((await signedPost(port, bytes(makeEvent()), key)).status, 503);
   assert.equal((await signedPost(port, body, key)).status, 200);
   assert.equal(inbox.status(CONSUMER, event.event_id).digest, event.digest);
+});
+
+test('receiver accepts historic v1 receipts and v2 events for the same subscription identity', async t => {
+  const f = workspace(t);
+  const inbox = f.open();
+  const key = randomBytes(32);
+  const port = await f.listen(createReceiver({inbox,consumerId:CONSUMER,keys:new Map([['test-key',key]]),now:NOW}));
+  const legacyFields = {version:1,event_id:'legacy-event',watch_id:'subscription-1',sequence:1,
+    kind:'changed',observed_at:NOW,evidence:{}};
+  const legacy = validateEvent({...legacyFields,digest:digest(legacyFields)});
+  const oldBytes = bytes(legacy);
+  assert.equal((await signedPost(port,oldBytes,key)).status,202);
+  assert.equal((await signedPost(port,oldBytes,key)).status,200);
+  const current = makeEvent({subscription_id:'subscription-1',sequence:2});
+  assert.equal((await signedPost(port,bytes(current),key)).status,202);
+  assert.deepEqual(inbox.status(CONSUMER,current.event_id),{
+    consumer_id:CONSUMER,event_id:current.event_id,sequence:2,digest:current.digest,
+    accepted_at:NOW,state:'queued',attempts:0,available_at:NOW,lease_until:null,code:'accepted',blocked_by:'predecessor',
+    subscription_id:'subscription-1',
+  });
 });
 
 test('failure while enqueuing rolls the receipt back before the receiver replies', async t => {
@@ -221,7 +247,7 @@ test('failure while enqueuing rolls the receipt back before the receiver replies
 test('work waits for predecessor, persists backoff and exposes an exhausted stream independently', async t => {
   const f = workspace(t);
   const first = makeEvent();
-  const second = makeEvent({ watch_id: first.watch_id, sequence: 2 });
+  const second = makeEvent({ subscription_id: first.subscription_id, sequence: 2 });
   const other = makeEvent();
   const inbox = f.open({ maxAttempts: 2, retryBaseMs: 10 });
   assert.equal(inbox.accept(CONSUMER, bytes(second), NOW), 'accepted');
@@ -253,7 +279,7 @@ test('work waits for predecessor, persists backoff and exposes an exhausted stre
 test('expired worker lease can be recovered and an old completion cannot overwrite the new job state', async t => {
   const f = workspace(t);
   const event = makeEvent();
-  const second = makeEvent({ watch_id: event.watch_id, sequence: 2 });
+  const second = makeEvent({ subscription_id: event.subscription_id, sequence: 2 });
   const inbox = f.open({ maxAttempts: 3, leaseMs: 5000, retryBaseMs: 10 });
   inbox.accept(CONSUMER, bytes(event), NOW);
   inbox.accept(CONSUMER, bytes(second), NOW);

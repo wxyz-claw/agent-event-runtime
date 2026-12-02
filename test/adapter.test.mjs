@@ -9,14 +9,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { initDevelopment, openDevelopment } from '../src/config.mjs';
 import { loadOperatorAdapter, openAdapterRole } from '../src/adapter.mjs';
-import { WatchRuntime } from '../src/runtime.mjs';
-import { WatchStore } from '../src/store.mjs';
+import { SubscriptionRuntime } from '../src/runtime.mjs';
+import { SubscriptionStore } from '../src/store.mjs';
 
 const run = promisify(execFile);
-const cli = fileURLToPath(new URL('../bin/watch.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../bin/subscription.mjs', import.meta.url));
 
 async function setup(t, moduleText) {
-  const root = await mkdtemp(join(tmpdir(), 'watch-adapter-test-'));
+  const root = await mkdtemp(join(tmpdir(), 'subscription-adapter-test-'));
   t.after(() => rm(root, {recursive: true, force: true}));
   const directory = join(root, 'state');
   initDevelopment(directory);
@@ -39,8 +39,8 @@ test('trusted opt-in module registers sources in both roles and reader failures 
   assert.equal((await openAdapterRole(adapter, 'serve', h.directory)).roleState, 'serve');
   assert.equal((await openAdapterRole(adapter, 'worker', h.directory)).roleState, 'worker');
 
-  const store = new WatchStore(h.dev.runtimeDb);
-  const runtime = new WatchRuntime({store, sources: new Map([...h.dev.sources, ...adapter.sources]), routes: h.dev.routes});
+  const store = new SubscriptionStore(h.dev.runtimeDb);
+  const runtime = new SubscriptionRuntime({store, sources: new Map([...h.dev.sources, ...adapter.sources]), routes: h.dev.routes});
   try {
     const result = await runtime.create('changes', {source_id: 'broken-plugin', consumer_id: 'worker', request_id: 'failure'});
     assert.equal(result.coverage, 'failed');
@@ -121,7 +121,7 @@ test('CLI poll adapter delivers a signed event to its custom inbox handler', asy
     {jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-11-25', capabilities: {},
       clientInfo: {name: 'adapter-fixture', version: '1'}}},
     {jsonrpc: '2.0', method: 'notifications/initialized'},
-    {jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'watch_until', arguments: {
+    {jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'subscribe_ready', arguments: {
       source_id: 'plugin-ready', consumer_id: 'worker', request_id: 'plugin-ready',
       predicate: {path: '/phase', equals: 'ready'},
     }}},

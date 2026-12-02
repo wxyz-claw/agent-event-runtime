@@ -6,7 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { initDevelopment, openDevelopment } from './config.mjs';
 
 const namePattern = /^[a-z][a-z0-9-]{0,39}$/;
-const marker = 'agent-watch-service-v1';
+const marker = 'agent-event-runtime-service-v1';
+const legacyMarker = 'agent-watch-service-v1';
 
 export function serviceName(value = 'default') {
   if (typeof value !== 'string' || !namePattern.test(value)) throw Error('invalid_service_name');
@@ -41,7 +42,7 @@ function readMetadata(path, expectedName) {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw Error('unsafe_service_definition');
   let data;
   try { data = JSON.parse(readFileSync(path, 'utf8')); } catch { throw Error('unsafe_service_definition'); }
-  if (data.marker !== marker || data.name !== expectedName ||
+  if (![marker, legacyMarker].includes(data.marker) || data.name !== expectedName ||
       typeof data.state !== 'string' || !data.state.startsWith('/') ||
       typeof data.node !== 'string' || !data.node.startsWith('/') ||
       typeof data.cli !== 'string' || !data.cli.startsWith('/')) throw Error('unsafe_service_definition');
@@ -67,22 +68,22 @@ export function renderSystemdUnit(description, node, cli, verb, state) {
   return `[Unit]\nDescription=${description}\n# ${marker}\n\n[Service]\nType=simple\nExecStart=${[node, cli, verb, state].map(systemdToken).join(' ')}\nRestart=always\nRestartSec=2\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
 }
 
-function pathsFor(platform, home, name) {
+function pathsFor(platform, home, name, legacy = false) {
   if (platform === 'darwin') {
-    const support = join(home, 'Library', 'Application Support', 'Agent Watch', 'services');
+    const support = join(home, 'Library', 'Application Support', legacy ? 'Agent Watch' : 'Agent Event Runtime', 'services');
     const agents = join(home, 'Library', 'LaunchAgents');
-    const prefix = `com.agent-watch.${name}`;
+    const prefix = `${legacy ? 'com.agent-watch' : 'com.agent-event-runtime'}.${name}`;
     return {metadata: join(support, `${name}.json`), definitions: [
       {path: join(agents, `${prefix}.worker.plist`), label: `${prefix}.worker`, verb: 'worker'},
       {path: join(agents, `${prefix}.receiver.plist`), label: `${prefix}.receiver`, verb: 'receive'},
     ], manager: 'launchd'};
   }
   if (platform === 'linux') {
-    const config = join(home, '.config', 'agent-watch', 'services');
+    const config = join(home, '.config', legacy ? 'agent-watch' : 'agent-event-runtime', 'services');
     const units = join(home, '.config', 'systemd', 'user');
     return {metadata: join(config, `${name}.json`), definitions: [
-      {path: join(units, `agent-watch-${name}-worker.service`), unit: `agent-watch-${name}-worker.service`, verb: 'worker'},
-      {path: join(units, `agent-watch-${name}-receiver.service`), unit: `agent-watch-${name}-receiver.service`, verb: 'receive'},
+      {path: join(units, `${legacy ? 'agent-watch' : 'agent-event-runtime'}-${name}-worker.service`), unit: `${legacy ? 'agent-watch' : 'agent-event-runtime'}-${name}-worker.service`, verb: 'worker'},
+      {path: join(units, `${legacy ? 'agent-watch' : 'agent-event-runtime'}-${name}-receiver.service`), unit: `${legacy ? 'agent-watch' : 'agent-event-runtime'}-${name}-receiver.service`, verb: 'receive'},
     ], manager: 'systemd'};
   }
   throw Error('unsupported_platform');
@@ -91,7 +92,7 @@ function pathsFor(platform, home, name) {
 function definitionText(manager, item, node, cli, state) {
   return manager === 'launchd'
     ? renderLaunchAgent(item.label, node, cli, item.verb, state)
-    : renderSystemdUnit(`Agent Watch ${item.verb}`, node, cli, item.verb, state);
+    : renderSystemdUnit(`Agent Event Runtime ${item.verb}`, node, cli, item.verb, state);
 }
 
 function installFile(path, content, owns) {
@@ -125,6 +126,46 @@ function managedMetadata(path, name) {
     throw Error('unsafe_service_definition');
   }
   return data;
+}
+
+function selectPaths(platform, home, name) {
+  const fresh = pathsFor(platform, home, name);
+  const legacy = pathsFor(platform, home, name, true);
+  const oldMetadata = managedMetadata(legacy.metadata, name);
+  const freshMetadata = managedMetadata(fresh.metadata, name);
+  function hasOwnedDefinitions(paths) {
+    return paths.definitions.some(item => {
+      const stat = lstatSync(item.path, {throwIfNoEntry: false});
+      if (!stat) return false;
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return false;
+      const text = readFileSync(item.path, 'utf8');
+      return text.includes(legacyMarker) || text.includes(marker);
+    });
+  }
+  const oldDefinitions = hasOwnedDefinitions(legacy);
+  const freshDefinitions = hasOwnedDefinitions(fresh);
+  const hasLegacyInstall = Boolean(oldMetadata || oldDefinitions);
+  const hasFreshInstall = Boolean(freshMetadata || freshDefinitions);
+  if (hasLegacyInstall && hasFreshInstall) throw Error('service_layout_conflict');
+  // Keep a recognized old installation on its original metadata and manager IDs.
+  if (hasLegacyInstall) return {...legacy, legacy: true,
+    requireExplicitState: Boolean(oldDefinitions && !oldMetadata && !isLegacyDefaultState(platform, home, name))};
+  if (hasFreshInstall) return {...fresh, legacy: false};
+  if (isLegacyDefaultState(platform, home, name)) return {...legacy, legacy: true};
+  return {...fresh, legacy: false};
+}
+
+function legacyDefaultState(platform, home, name) {
+  return platform === 'darwin'
+    ? join(home, 'Library', 'Application Support', 'Agent Watch', 'state', name)
+    : join(home, '.local', 'state', 'agent-watch', name);
+}
+
+function isLegacyDefaultState(platform, home, name) {
+  const state = legacyDefaultState(platform, home, name);
+  const markerPath = join(state, 'watch-dev.json');
+  if (!lstatSync(markerPath, {throwIfNoEntry: false})) return false;
+  return openDevelopment(state).legacy === true;
 }
 
 async function waitLaunchdUnloaded(target, runCommand, timeoutMs = 5000) {
@@ -230,7 +271,7 @@ function ensureState(state) {
     return selected;
   }
   mkdirSync(dirname(selected), {recursive: true, mode: 0o700});
-  const staged = join(dirname(selected), `.agent-watch-init-${randomUUID()}`);
+  const staged = join(dirname(selected), `.agent-event-runtime-init-${randomUUID()}`);
   try {
     initDevelopment(staged);
     renameSync(staged, selected);
@@ -266,19 +307,23 @@ async function waitHealthy(data, defs, manager, env, runCommand, timeoutMs, inte
 }
 
 export async function serviceManager(command, {name = 'default', state, platform = process.platform,
-  home = homedir(), env = process.env, node = process.execPath, cli = resolve('bin/watch.mjs'),
+  home = homedir(), env = process.env, node = process.execPath, cli = resolve('bin/subscription.mjs'),
   runCommand = run, healthTimeoutMs = 30_000, healthPollMs = 500} = {}) {
   name = serviceName(name);
-  const selectedPaths = pathsFor(platform, home, name);
+  const selectedPaths = selectPaths(platform, home, name);
   if (command === 'install') {
     const oldMetadata = managedMetadata(selectedPaths.metadata, name);
-    const hadDefinitions = selectedPaths.definitions.map(item => preflightFile(item.path, text => text.includes(marker)));
+    const hadDefinitions = selectedPaths.definitions.map(item => preflightFile(item.path,
+      text => text.includes(marker) || text.includes(legacyMarker)));
     if (oldMetadata && oldMetadata.manager !== selectedPaths.manager) throw Error('unsafe_service_definition');
     if (oldMetadata && state && resolve(state) !== oldMetadata.state) throw Error('service_state_conflict');
     if (!state && oldMetadata) state = oldMetadata.state;
-    if (!state) state = platform === 'darwin'
-      ? join(home, 'Library', 'Application Support', 'Agent Watch', 'state', name)
-      : join(home, '.local', 'state', 'agent-watch', name);
+    if (!state && selectedPaths.requireExplicitState) throw Error('state_required_for_legacy_install');
+    if (!state) state = selectedPaths.legacy
+      ? legacyDefaultState(platform, home, name)
+      : platform === 'darwin'
+        ? join(home, 'Library', 'Application Support', 'Agent Event Runtime', 'state', name)
+        : join(home, '.local', 'state', 'agent-event-runtime', name);
     if (!state.startsWith('/')) throw Error('state_must_be_absolute');
     node = realpathSync(node);
     cli = realpathSync(cli);
@@ -290,12 +335,13 @@ export async function serviceManager(command, {name = 'default', state, platform
     // Ensure no live manager job can continue using a replaced definition.
     await stopExisting(selectedPaths.definitions, selectedPaths.manager, env, runCommand, hadDefinitions, Boolean(oldMetadata));
     for (const item of selectedPaths.definitions) {
-      installFile(item.path, rendered.shift(), text => text.includes(marker));
+      installFile(item.path, rendered.shift(), text => text.includes(marker) || text.includes(legacyMarker));
     }
     const metadata = {marker, name, state, node, cli, manager: selectedPaths.manager,
+      ...(selectedPaths.legacy ? {legacyLayout: true} : {}),
       definitions: selectedPaths.definitions.map(x => ({path: x.path, unit: x.unit, label: x.label}))};
     installFile(selectedPaths.metadata, JSON.stringify(metadata) + '\n', text => {
-      try { return JSON.parse(text).marker === marker && JSON.parse(text).name === name; } catch { return false; }
+      try { return [marker, legacyMarker].includes(JSON.parse(text).marker) && JSON.parse(text).name === name; } catch { return false; }
     });
     if (selectedPaths.manager === 'systemd') {
       runCommand('systemctl', ['--user', 'daemon-reload']);
@@ -315,10 +361,10 @@ export async function serviceManager(command, {name = 'default', state, platform
   if (data.manager !== selectedPaths.manager || data.definitions.length !== 2) throw Error('unsafe_service_definition');
   const defs = selectedPaths.definitions;
   if (command === 'mcp-config') {
-    return {mcpServers: {'agent-watch': {command: data.node, args: [data.cli, 'serve', data.state]}}};
+    return {mcpServers: {'agent-event-runtime': {command: data.node, args: [data.cli, 'serve', data.state]}}};
   }
   if (command === 'uninstall') {
-    const exists = defs.map(item => preflightFile(item.path, text => text.includes(marker)));
+    const exists = defs.map(item => preflightFile(item.path, text => text.includes(marker) || text.includes(legacyMarker)));
     if (selectedPaths.manager === 'systemd') {
       runCommand('systemctl', ['--user', 'disable', ...defs.map(x => x.unit)]);
       runCommand('systemctl', ['--user', 'stop', ...defs.map(x => x.unit)]);
@@ -334,7 +380,8 @@ export async function serviceManager(command, {name = 'default', state, platform
     for (const item of defs) {
       const stat = lstatSync(item.path, {throwIfNoEntry: false});
       if (!stat) continue;
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || !readFileSync(item.path, 'utf8').includes(marker)) {
+      const text = stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 ? readFileSync(item.path, 'utf8') : '';
+      if (!text.includes(marker) && !text.includes(legacyMarker)) {
         throw Error('service_definition_conflict');
       }
       unlinkSync(item.path);
