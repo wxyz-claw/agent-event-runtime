@@ -1,0 +1,21 @@
+- title: Local setup
+  path: /setup.html
+  description: Run the demo processes separately and connect an MCP client.
+- title: Deployment and recovery
+  path: /deployment.html
+  description: Install the worker and receiver on macOS or Linux and check their health.
+- title: Watch controls
+  path: /controls.html
+  description: Preview a predicate, change a watch, or request a check.
+- title: Operator adapters
+  path: /adapters.html
+  description: Register your own source or connect an inbox handler to your agent.
+- title: Source adapters
+  path: /sources.html
+  description: Read JSON files and retained changedetection.io snapshots.
+- title: Runtime contract
+  path: /contract.html
+  description: Look up MCP tools, event identity, delivery retries, and retention.
+- title: Verification ledger
+  path: /work-ledger.html
+  description: See what the project tests and which cases remain open.

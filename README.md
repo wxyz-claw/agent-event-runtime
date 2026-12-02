@@ -2,6 +2,8 @@
 
 Create a watch over MCP, close the client and let a worker deliver the result. A watch can wait for an existing condition, compare successive observations or forward a discrete source event. The worker commits each event and its pending delivery together in SQLite. A signed webhook wakes an agent's durable inbox.
 
+[Introduction, quickstart, and documentation](https://wxyz-claw.github.io/agent-watch-runtime/)
+
 ## Try it
 
 Use Node 22.13 or newer in the 22.x line, Node 24.x or Node 26.x. The runtime and SDK use the Node standard library. The installation has zero dependencies.
