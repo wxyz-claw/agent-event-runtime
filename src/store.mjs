@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { canonical, digest, diffEvidence, evaluatePredicate, isAuthoritativeObservation, sealEvent } from './sdk.mjs';
 
 import { configSummary, normalizeConfig } from './configuration.mjs';
+import { unknownOptions } from './options.mjs';
 
 const openStates = new Set(['active', 'paused']);
 const listedStates = new Set([...openStates, 'ready', 'canceled', 'deadline', 'error']);
@@ -71,9 +72,14 @@ function validBound(n, min, max) {
   return Number.isSafeInteger(n) && n >= min && n <= max;
 }
 
+const STORE_OPTIONS = new Set(['maxSubscriptions','maxEventsPerSubscription','maxAttempts','leaseMs',
+  'baseDelayMs','maxDelayMs','retryJitterMs']);
+
 export class SubscriptionStore {
-  constructor(path, {maxSubscriptions = 512, maxEventsPerSubscription = 1024, maxAttempts = 6,
-    leaseMs = 10000, baseDelayMs = 250, maxDelayMs = 60000, retryJitterMs = 0} = {}) {
+  constructor(path, options = {}) {
+    if (unknownOptions(options,STORE_OPTIONS)) throw Error('invalid_request');
+    const {maxSubscriptions = 512, maxEventsPerSubscription = 1024, maxAttempts = 6,
+      leaseMs = 10000, baseDelayMs = 250, maxDelayMs = 60000, retryJitterMs = 0} = options;
     if (!validBound(maxSubscriptions, 1, 10000) || !validBound(maxEventsPerSubscription, 2, 10000) ||
         !validBound(retryJitterMs, 0, 60000) || !validBound(maxAttempts, 1, 32) || !validBound(leaseMs, 1, 600000) ||
         !validBound(baseDelayMs, 1, 600000) || !validBound(maxDelayMs, baseDelayMs, 3600000)) {

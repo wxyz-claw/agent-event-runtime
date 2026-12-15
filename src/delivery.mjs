@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { MAX_EVENT_BYTES, validateEvent, eventSubscriptionId } from './sdk.mjs';
+import { unknownOptions } from './options.mjs';
 
 const APP_ID = 0x41574942;
 const MAX_REPLY_BYTES = 4096;
@@ -267,10 +268,14 @@ function initialize(db) {
 }
 
 /** A committed inbox receipt and a durable, independently retryable job. */
+const INBOX_OPTIONS = new Set(['maxAttempts', 'leaseMs', 'retryBaseMs', 'maxRows']);
+
 export class Inbox {
   #db;
   #policy;
-  constructor(path, { maxAttempts = 5, leaseMs = 30_000, retryBaseMs = 250, maxRows = 10_000 } = {}) {
+  constructor(path, options = {}) {
+    if (unknownOptions(options, INBOX_OPTIONS)) throw new Error('invalid_inbox_limits');
+    const { maxAttempts = 5, leaseMs = 30_000, retryBaseMs = 250, maxRows = 10_000 } = options;
     if (!integer(maxAttempts, 1, 32) || !integer(leaseMs, 1, 600_000) ||
         !integer(retryBaseMs, 1, MAX_RETRY_MS) || !integer(maxRows, 1, 1_000_000)) {
       throw new Error('invalid_inbox_limits');

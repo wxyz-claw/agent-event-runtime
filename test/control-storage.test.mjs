@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { SubscriptionRuntime } from '../src/runtime.mjs';
 import { SubscriptionStore } from '../src/store.mjs';
+import { Inbox } from '../src/delivery.mjs';
 
 function databaseFile(t) {
   const dir = mkdtempSync(join(tmpdir(), 'watch-control-storage-'));
@@ -193,4 +194,22 @@ test('retry jitter accepts only safe integer milliseconds from zero through sixt
     assert.throws(() => new SubscriptionStore(':memory:', { retryJitterMs }), /invalid_request/);
   }
   for (const retryJitterMs of [0, 60_000]) new SubscriptionStore(':memory:', { retryJitterMs }).close();
+});
+
+test('constructors refuse option names they do not define, including pre-rename names', () => {
+  for (const options of [{ maxEventsPerWatch: 2 }, { maxWatches: 1 }, { leaseMS: 5 }, null, []]) {
+    assert.throws(() => new SubscriptionStore(':memory:', options), /invalid_request/);
+  }
+  const store = new SubscriptionStore(':memory:', { maxEventsPerSubscription: 2, maxSubscriptions: 1 });
+  try {
+    const base = { store, sources: new Map(), routes: new Map() };
+    for (const extra of [{ interval: 50 }, { watchParallelism: 2 }]) {
+      assert.throws(() => new SubscriptionRuntime({ ...base, ...extra }), /invalid_request/);
+    }
+    new SubscriptionRuntime({ ...base, intervalMs: 50 });
+  } finally {
+    store.close();
+  }
+  assert.throws(() => new Inbox(':memory:', { maxRow: 5 }), /invalid_inbox_limits/);
+  new Inbox(':memory:', { maxRows: 5 }).close();
 });

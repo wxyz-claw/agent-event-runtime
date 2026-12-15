@@ -53,6 +53,7 @@
     "src/health.mjs",
     "src/index.mjs",
     "src/mcp.mjs",
+    "src/options.mjs",
     "src/runtime.mjs",
     "src/sdk.d.mts",
     "src/sdk.mjs",
