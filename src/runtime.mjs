@@ -1,6 +1,7 @@
 import { evaluatePredicate, isAuthoritativeObservation, normalizeObservation, validatePredicate } from './sdk.mjs';
 import { configSummary, normalizeConfig, normalizePatch } from './configuration.mjs';
 import { deliverOnce, syncDeliveryRoutes } from './delivery.mjs';
+import { unknownOptions } from './options.mjs';
 
 const contracts = Object.freeze({until:'durable_ready', changes:'observe_change', emitted:'source_emitted'});
 const fields = new Set(['source_id','consumer_id','request_id','deadline_ms','interval_ms','predicate']);
@@ -12,9 +13,14 @@ function unavailable(mode, code) {
   return {version:1,contract:contracts[mode],coverage:'failed',authority:'advisory',code};
 }
 
+const RUNTIME_OPTIONS = new Set(['store','sources','routes','now','collectTimeoutMs','deliveryTimeoutMs',
+  'intervalMs','parallelism','retentionMs','pruneIntervalMs']);
+
 export class SubscriptionRuntime {
-  constructor({store,sources,routes,now = Date.now,collectTimeoutMs = 3000,deliveryTimeoutMs = 3000,
-    intervalMs = 1000,parallelism = 4,retentionMs = 7 * 86400000,pruneIntervalMs = 60000} = {}) {
+  constructor(options = {}) {
+    if (unknownOptions(options,RUNTIME_OPTIONS)) throw Error('invalid_request');
+    const {store,sources,routes,now = Date.now,collectTimeoutMs = 3000,deliveryTimeoutMs = 3000,
+      intervalMs = 1000,parallelism = 4,retentionMs = 7 * 86400000,pruneIntervalMs = 60000} = options;
     if (!store || (retentionMs !== null && !integer(retentionMs,0,Number.MAX_SAFE_INTEGER)) ||
         !integer(pruneIntervalMs,1,86400000) || !(sources instanceof Map) || !(routes instanceof Map) || typeof now !== 'function' ||
         !integer(intervalMs,20,86400000) || !integer(parallelism,1,32) ||
