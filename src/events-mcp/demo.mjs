@@ -23,7 +23,7 @@ try {
         authority:'authoritative', value:{build}};
     }
   });
-  const catalog = createCatalog([{id:source.id, recordType:source.recordType}]);
+  const catalog = createCatalog([source]);
   const receiptApi = createDeliveredEvents(catalog);
   const {DispositionLedger, dispositionReceiptBinding} = createDispositionModule({catalog,receiptApi});
   const received = [];

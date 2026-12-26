@@ -9,8 +9,8 @@ export const CORE_FAILURES=lane([
  'invalid_source_observation','invalid_source_checkpoint','state_budget_exhausted','snapshot_scope_required',
  // A pinned reader file changed since deployment. Transient: refreshing the
  // pins and restarting must resume the source on the short schedule.
- 'deployment_pin_mismatch','observation_unavailable','observation_incomplete','observation_unknown',
-],['source_deadline_exceeded','deployment_pin_mismatch','observation_unavailable','observation_incomplete','observation_unknown']);
+ 'deployment_pin_mismatch',
+],['source_deadline_exceeded','deployment_pin_mismatch']);
 
 // Receipt rules. `fields` are the extra identity fields a source adds to the
 // common receipt; `valid` checks a stored receipt's shape; `fromEvent` builds

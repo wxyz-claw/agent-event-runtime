@@ -13,6 +13,7 @@ test('host failure categories do not leak between catalogs in one process',()=>{
   assert.equal(createProfile(a).diagnostics.scanFailure(error,'snapshot',0).reason,'demo_failure');
   assert.equal(createProfile(b).diagnostics.scanFailure(error,'snapshot',0).reason,'unclassified');
   assert.equal(b.catalogEntry('alpha'),null);
+  assert.equal(b.FAILURE_REASONS.has('observation_unavailable'),false);
 });
 
 test('conflicting occurrences and partial scans preserve the committed cursor through restart',async t=>{
@@ -64,7 +65,7 @@ async function pair(t,read,{contract='source_emitted',predicate}={}){
   const source=observationSource({id:'feed',scopeKey:'project',scopes:['demo'],pollMs:60000,contract,predicate,
     async authorize(){},read:async(_,context)=>read(context)});
   const catalog=createCatalog([{id:source.id,recordType:source.recordType,
-    failures:[failureLane(['temporary_outage'],['temporary_outage'],{temporary_outage:45000})]}]);
+    failures:[...source.failures,failureLane(['temporary_outage'],['temporary_outage'],{temporary_outage:45000})]}]);
   const engine=new EventEngine({store,owner:'demo',sources:[source],profile:createProfile(catalog),now:()=>now,
     post:async(url,_headers,body)=>{
       if(JSON.parse(body).type==='verification')return {ok:true,body};
@@ -128,6 +129,9 @@ for(const scenario of ['throw','partial','unknown'])test('short bounded retry fo
   },{contract:'durable_ready',predicate:{path:'/ready',equals:true}});
   const id=await f.subscribe('reader');
   await f.wake();
+  assert.equal(f.sub(id).lastFailure.reason,{
+    throw:'observation_unavailable',partial:'observation_incomplete',unknown:'observation_unknown'
+  }[scenario]);
   assert.equal(f.sub(id).readRetryAt,f.now+60000);
   assert.equal(f.sub(id).checkpoint,undefined);
   assert.equal(f.sent.length,0);

@@ -6,11 +6,14 @@ import {
   validatePredicate,
 } from './sdk.mjs';
 import { EventError } from './webhook.mjs';
+import { failureLane } from './catalog.mjs';
 import { isSourceDeferred } from './source-scheduling.mjs';
 
 const CONTRACTS = new Set(['durable_ready', 'observe_change', 'source_emitted']);
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const MAX_SCOPES = 50;
+const temporary = ['observation_unavailable', 'observation_incomplete', 'observation_unknown'];
+const observationFailures = Object.freeze([failureLane(temporary, temporary)]);
 const own = Object.hasOwn;
 
 function invalid() {
@@ -111,6 +114,7 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
     pollMs,
     recordType: contract === 'durable_ready' ? 'ready' : contract === 'observe_change' ? 'change' : 'occurrence',
     contract: binding,
+    failures: observationFailures,
     independentSubscriptions: true,
     ...(contract === 'observe_change' ? { changeKind: 'modified' } : { firstObservation: 'emit', changeKind: 'created' }),
     async authorize(scope, options = {}) {
