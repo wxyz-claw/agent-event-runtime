@@ -7,7 +7,7 @@ import {
 } from './sdk.mjs';
 import { EventError } from './webhook.mjs';
 import { failureLane } from './catalog.mjs';
-import { isSourceDeferred } from './source-scheduling.mjs';
+import { isSourceDeferred, MAX_SUBSCRIPTION_RECORDS } from './source-scheduling.mjs';
 
 const CONTRACTS = new Set(['durable_ready', 'observe_change', 'source_emitted']);
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
@@ -83,7 +83,14 @@ function projectObservation(contract, predicate, observation, subscription, chec
   const payload = digest(own(observation, 'value') ? [observation.value] : []);
   const retained = subscription.records?.[eventId];
   if (retained !== undefined && retained !== payload) throw uncertain();
-  if (retained === undefined) rows.push(sourceRecord(eventId, payload));
+  if (retained === undefined) {
+    // Refuse only this enrollment before the global transaction. A replay
+    // already in the ledger remains safe even when the ledger is full.
+    if (Object.keys(subscription.records ?? {}).length >= MAX_SUBSCRIPTION_RECORDS) {
+      throw new EventError(-32015, 'state_budget_exhausted');
+    }
+    rows.push(sourceRecord(eventId, payload));
+  }
   return { rows, checkpoint: next };
 }
 
@@ -107,6 +114,9 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
     catch { invalid(); }
   }
   const binding = `observation_v1_${digest({ contract, predicate: normalizedPredicate ?? null })}`;
+  // An advisory scheduling hint only. Durable progress is always reconstructed
+  // from the host checkpoints, including after restart or cancellation.
+  const resumeAt = new Map();
   const source = {
     id,
     scopeKey,
@@ -121,12 +131,15 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
       if (!source.scopes.includes(scope)) throw new EventError(-32012, 'scope_forbidden');
       return authorize(scope, options);
     },
-    async snapshot(scope, { subscriptions, signal, now = Date.now } = {}) {
+    async snapshot(scope, { subscriptions, signal, now = Date.now, readWithinBudget } = {}) {
       if (!source.scopes.includes(scope) || !Array.isArray(subscriptions) || subscriptions.length < 1) throw uncertain();
       const bySubscription = {};
       const checkpoints = {};
       const failures = new Map();
-      for (const subscription of subscriptions) {
+      const start = subscriptions.findIndex(sub => sub.id === resumeAt.get(scope));
+      const ordered = start > 0 ? [...subscriptions.slice(start), ...subscriptions.slice(0, start)] : subscriptions;
+      resumeAt.delete(scope);
+      for (const subscription of ordered) {
         if (signal?.aborted) throw new EventError(-32015, 'source_cancelled');
         try {
           const previous = readCheckpoint(subscription.checkpoint?.observation_source, binding);
@@ -137,12 +150,13 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
           }
           let raw;
           try {
-            raw = await read(scope, {
+            const observe = readSignal => read(scope, {
               checkpoint: previous.cursor === undefined ? null : previous.cursor,
-              signal,
+              signal: readSignal,
               now: typeof now === 'function' ? now() : now,
               subscriptionId: subscription.id,
             });
+            raw = await (readWithinBudget ? readWithinBudget(observe) : observe(signal));
           } catch (error) {
             if (signal?.aborted) throw new EventError(-32015, 'source_cancelled');
             if (isSourceDeferred(error) || error instanceof EventError) throw error;
@@ -159,6 +173,7 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
           if (subscriptions.length === 1) throw error;
           // The engine consumes only allowlisted diagnostics from these local
           // errors. Never put errors into the cursor or the delivery envelope.
+          if (isSourceDeferred(error) && !resumeAt.has(scope)) resumeAt.set(scope, subscription.id);
           failures.set(subscription.id, error);
         }
       }

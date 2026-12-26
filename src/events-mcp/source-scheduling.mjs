@@ -1,5 +1,7 @@
 import {EventError} from './webhook.mjs';
 
+export const MAX_SUBSCRIPTION_RECORDS=2000;
+
 const DEFERRED=Symbol('events.source.deferred');
 
 // A trusted scheduling signal emitted only by an event source implementation

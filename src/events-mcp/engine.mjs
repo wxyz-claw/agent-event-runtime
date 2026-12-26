@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {digest} from './hash.mjs';
 import {EventError,callbackURL,signingKey,verifyCallback,signedHeaders,webhookPost} from './webhook.mjs';
 import {scanDiagnostics,scanFreshness} from './diagnostics.mjs';
-import {isSourceDeferred} from './source-scheduling.mjs';
+import {isSourceDeferred,SourceDeferredError,MAX_SUBSCRIPTION_RECORDS} from './source-scheduling.mjs';
 import {deliveryRetryDelay} from './retry-delay.mjs';
 import {retryTarget} from './source-retry.mjs';
 
@@ -132,7 +132,7 @@ export class EventEngine {
     this.budget();
   }
   validateRecords(records){
-    if(!Array.isArray(records) || records.length>2000)throw new EventError(-32015,'source_budget_exhausted');
+    if(!Array.isArray(records) || records.length>MAX_SUBSCRIPTION_RECORDS)throw new EventError(-32015,'source_budget_exhausted');
     const seen=new Set();
     for(const r of records){
       if(!r || !id(r.id) || seen.has(r.id) || (r.version!==null && !/^[a-f0-9]{64}$/.test(r.version)))throw new EventError(-32015,'invalid_source_observation');
@@ -141,7 +141,7 @@ export class EventEngine {
   }
   budget(){
     const subs=this.store.state.subscriptions;
-    if(subs.some(s=>Object.keys(s.records).length>2000) || subs.reduce((n,s)=>n+Object.keys(s.records).length,0)>LIMITS.records || subs.reduce((n,s)=>n+s.pending.length,0)>LIMITS.pending)
+    if(subs.some(s=>Object.keys(s.records).length>MAX_SUBSCRIPTION_RECORDS) || subs.reduce((n,s)=>n+Object.keys(s.records).length,0)>LIMITS.records || subs.reduce((n,s)=>n+s.pending.length,0)>LIMITS.pending)
       throw new EventError(-32015,'state_budget_exhausted');
   }
   persist(){this.#commit(()=>this.store.save());}
@@ -167,7 +167,21 @@ export class EventEngine {
   }
   async leasedSnapshot(source,scope,plan,key,epoch){
     const lease={controller:new AbortController(),identities:plan.subscriptions,key,epoch};this.scanLeases.add(lease);this.refreshScanLeases();
-    try{return await bounded(signal=>source.snapshot(scope,{subscriptions:plan.subscriptions,signal,authorizationEpoch:epoch,now:this.now}),this.sourceTimeoutMs,AbortSignal.any([this.sessionController.signal,lease.controller.signal]));}
+    try{return await bounded(signal=>{
+      const options={subscriptions:plan.subscriptions,signal,authorizationEpoch:epoch,now:this.now};
+      if(source.independentSubscriptions && plan.subscriptions.length>1){
+        // Keep a margin for projecting results and returning the partial scan.
+        // A slow peer gets at most two thirds of a shared lease. The remainder
+        // stays available to other readers. Never extend the outer deadline.
+        const budget=this.sourceTimeoutMs,cutoff=performance.now()+budget*0.9;
+        options.readWithinBudget=operation=>{
+          const remaining=cutoff-performance.now();
+          if(remaining<budget*0.1)throw new SourceDeferredError();
+          return bounded(operation,Math.max(1,Math.floor(Math.min(budget*2/3,remaining))),signal);
+        };
+      }
+      return source.snapshot(scope,options);
+    },this.sourceTimeoutMs,AbortSignal.any([this.sessionController.signal,lease.controller.signal]));}
     finally{clearTimeout(lease.timer);this.scanLeases.delete(lease);lease.controller.abort();}
   }
   quiesceScans(){
@@ -549,7 +563,7 @@ export class EventEngine {
               if(snapshot.retainRecordIds?.[sub.id]!==undefined){
                 if(source.retention!=='observed_window_and_pending_v1')throw new EventError(-32015,'invalid_source_checkpoint');
                 const keep=snapshot.retainRecordIds[sub.id];
-                if(!Array.isArray(keep) || keep.length>2000 || keep.some(key=>!id(key)) || new Set(keep).size!==keep.length)throw new EventError(-32015,'invalid_source_checkpoint');
+                if(!Array.isArray(keep) || keep.length>MAX_SUBSCRIPTION_RECORDS || keep.some(key=>!id(key)) || new Set(keep).size!==keep.length)throw new EventError(-32015,'invalid_source_checkpoint');
                 const retained=new Set([...keep,...sub.pending.map(p=>p.event.data.record_id)]);
                 sub.records=Object.fromEntries(Object.entries(sub.records).filter(([key])=>retained.has(key)));
               }

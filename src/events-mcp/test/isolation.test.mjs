@@ -57,7 +57,7 @@ test('conflicting occurrences and partial scans preserve the committed cursor th
   assert.doesNotMatch(readFileSync(join(dir,'state.json'),'utf8')+sent.join(''),/fabricated-original-id|fabricated-content|fabricated-new-id|conflict/);
 });
 
-async function pair(t,read,{contract='source_emitted',predicate}={}){
+async function pair(t,read,{contract='source_emitted',predicate,sourceTimeoutMs}={}){
   const dir=mkdtempSync(join(tmpdir(),'events-isolation-'));
   const store=new EventStore(dir),sent=[];
   t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
@@ -66,7 +66,7 @@ async function pair(t,read,{contract='source_emitted',predicate}={}){
     async authorize(){},read:async(_,context)=>read(context)});
   const catalog=createCatalog([{id:source.id,recordType:source.recordType,
     failures:[...source.failures,failureLane(['temporary_outage'],['temporary_outage'],{temporary_outage:45000})]}]);
-  const engine=new EventEngine({store,owner:'demo',sources:[source],profile:createProfile(catalog),now:()=>now,
+  const engine=new EventEngine({store,owner:'demo',sources:[source],sourceTimeoutMs,profile:createProfile(catalog),now:()=>now,
     post:async(url,_headers,body)=>{
       if(JSON.parse(body).type==='verification')return {ok:true,body};
       sent.push(url);
@@ -164,4 +164,70 @@ test('a mixed manual retry records the partial durable commit without claiming r
   assert.equal(receipt.reason,'source_retry_partial_commit');
   assert.deepEqual(new SourceRetryControl(f.engine).receipt(request.operation_id),receipt);
   assert.equal(submitRetry(f.dir,request,f.now).duplicate,true);
+});
+
+
+test('a full occurrence ledger freezes only its owner without evicting replay evidence',async t=>{
+  const f=await pair(t,()=>occurrence(1));
+  const full=await f.subscribe('full'),healthy=await f.subscribe('healthy');
+  const records=Object.fromEntries(Array.from({length:2000},(_,i)=>[i.toString(16).padStart(64,'0'),'a'.repeat(64)]));
+  f.sub(full).records=structuredClone(records);
+  assert.equal((await f.wake()).outcome,'deferred');
+  assert.equal(f.sub(full).lastFailure.reason,'state_budget_exhausted');
+  assert.deepEqual(f.sub(full).records,records);
+  assert.equal(f.sub(full).checkpoint,undefined);
+  assert.equal(f.sub(healthy).failures,0);
+  assert.equal(f.sub(healthy).checkpoint.observation_source.cursor,'position-1');
+  assert.deepEqual(f.sent,['https://healthy.example.test/']);
+});
+
+test('a stalled read is aborted before the scan deadline and both healthy peers commit',{timeout:5000},async t=>{
+  let stalled,aborted=false;
+  const f=await pair(t,({subscriptionId,signal})=>{
+    if(subscriptionId!==stalled)return occurrence(1);
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>{
+      aborted=true;
+      reject(signal.reason);
+    },{once:true}));
+  },{sourceTimeoutMs:1000});
+  const early=await f.subscribe('early');
+  stalled=await f.subscribe('stalled');
+  const late=await f.subscribe('late');
+  assert.equal((await f.wake()).outcome,'deferred');
+  assert.equal(aborted,true);
+  assert.equal(f.sub(stalled).lastFailure.reason,'source_deadline_exceeded');
+  assert.equal(f.sub(stalled).checkpoint,undefined);
+  for(const id of [early,late]){
+    assert.equal(f.sub(id).failures,0);
+    assert.equal(f.sub(id).checkpoint.observation_source.cursor,'position-1');
+  }
+  assert.equal(f.sent.length,2);
+});
+
+test('a tight scan resumes with the first unread peer and keeps its prior cursor',async()=>{
+  const seen=[];
+  const source=observationSource({id:'feed',scopeKey:'project',scopes:['demo'],pollMs:60000,
+    contract:'source_emitted',async authorize(){},async read(_scope,{subscriptionId,checkpoint}){
+      seen.push([subscriptionId,checkpoint]);return occurrence(1);
+    }});
+  const subscriptions=['one','two','three'].map(id=>({id,records:{}}));
+  const baseline=await source.snapshot('demo',{subscriptions});
+  for(const sub of subscriptions){
+    sub.checkpoint=baseline.checkpoints[sub.id];
+    const [row]=baseline.bySubscription[sub.id];
+    sub.records[row.id]=row.version;
+  }
+  seen.length=0;
+  let permits=1;
+  const scan=()=>source.snapshot('demo',{subscriptions,readWithinBudget:operation=>{
+    if(permits--<=0)throw new SourceDeferredError();
+    return operation();
+  }});
+  const first=await scan();
+  assert.equal(first.complete,false);
+  assert.deepEqual([...first.failures.keys()],['two','three']);
+  assert.deepEqual(Object.keys(first.checkpoints),['one']);
+  permits=1;await scan();
+  permits=1;await scan();
+  assert.deepEqual(seen,[['one','position-1'],['two','position-1'],['three','position-1']]);
 });
