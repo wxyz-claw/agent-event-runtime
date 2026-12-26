@@ -81,7 +81,7 @@ test('source_emitted hashes stable IDs, suppresses identical replay, and rejects
   observation = emitted('private-looking-source-id', { item: 2 }, 'cursor-2');
   await assert.rejects(
     source.snapshot(scope, { subscriptions: [{ ...sub, checkpoint: first.checkpoints['sub-a'], records: { [row.id]: row.version } }] }),
-    error => error instanceof EventError && error.code === -32015 && error.message === 'source_scan_uncertain',
+    error => error instanceof EventError && error.code === -32015 && error.message === 'observation_conflict',
   );
 });
 

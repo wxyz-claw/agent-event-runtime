@@ -29,7 +29,7 @@ function observationCounts(source,subscriptions){
  }
  return{observation_counts:result};
 }
-async function bounded(operation,milliseconds,parentSignal){
+async function bounded(operation,milliseconds,parentSignal,shortened=false){
   const controller=new AbortController(),signal=parentSignal?AbortSignal.any([parentSignal,controller.signal]):controller.signal;
   let timer,abort;
   try{
@@ -39,7 +39,7 @@ async function bounded(operation,milliseconds,parentSignal){
       if(signal.aborted)abort();
     });
     if(signal.aborted)return await cancelled;
-    timer=setTimeout(()=>controller.abort(new EventError(-32015,'source_deadline_exceeded')),milliseconds);
+    timer=setTimeout(()=>controller.abort(shortened?new SourceDeferredError():new EventError(-32015,'source_deadline_exceeded')),milliseconds);
     return await Promise.race([operation(signal),cancelled]);
   }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);controller.abort();}
 }
@@ -169,6 +169,7 @@ export class EventEngine {
     const lease={controller:new AbortController(),identities:plan.subscriptions,key,epoch};this.scanLeases.add(lease);this.refreshScanLeases();
     try{return await bounded(signal=>{
       const options={subscriptions:plan.subscriptions,signal,authorizationEpoch:epoch,now:this.now};
+      if(source.independentSubscriptions)options.allowPartial=true;
       if(source.independentSubscriptions && plan.subscriptions.length>1){
         // Keep a margin for projecting results and returning the partial scan.
         // A slow peer gets at most two thirds of a shared lease. The remainder
@@ -177,7 +178,8 @@ export class EventEngine {
         options.readWithinBudget=operation=>{
           const remaining=cutoff-performance.now();
           if(remaining<budget*0.1)throw new SourceDeferredError();
-          return bounded(operation,Math.max(1,Math.floor(Math.min(budget*2/3,remaining))),signal);
+          const share=budget*2/3;
+          return bounded(operation,Math.max(1,Math.floor(Math.min(share,remaining))),signal,remaining<share);
         };
       }
       return source.snapshot(scope,options);
@@ -482,6 +484,10 @@ export class EventEngine {
       else this.persist();
       if(sweep)sweep.prepared=idle;
     });
+    // Only specific local ingestion failures allow an existing outbox to
+    // drain. Every attempt still uses the scope's current authorization epoch.
+    const drainable=sub=>source.independentSubscriptions && sub?.lastFailure?.stage==='snapshot' &&
+      sub.lastFailure.code===-32015 && source.allowPendingRetry?.(sub.lastFailure.reason)===true;
     const dueAt=scope=>Math.min(...this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope && !s.blocked && s.expires>this.now()).map(s=>s.failures>0?(s.readRetryAt??0):Math.max(s.nextPoll,s.readRetryAt??0)));
     const attempts=new Map(source.scopes.map(scope=>[scope,0]));
     const retryReady=scope=>this.store.state.subscriptions.some(s=>s.source===source.id && s.scope===scope && !s.blocked && s.expires>this.now() && s.failures>0 && s.readRetryAt<=this.now());
@@ -496,16 +502,19 @@ export class EventEngine {
       const plan=await this.exclusive(()=>{
         if(manual){retryTarget(this,manual.request);manual.recordIntent();}
         if(this.deferScans() || wake && this.scansQuiesced)return{enrollmentPending:true};
-        const subs=this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope && s.expires>this.now() && !s.blocked && (manual || !(s.readRetryAt>this.now())));
+        const eligible=this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope && s.expires>this.now() && !s.blocked);
+        const subs=eligible.filter(s=>manual || !(s.readRetryAt>this.now()));
+        const deliveryOnly=eligible.filter(s=>!subs.includes(s) && drainable(s) &&
+          s.pending.some(p=>!p.dead && p.nextAttempt<=this.now())).map(({id,generation})=>({id,generation}));
         if(deadlineRetry && (this.scansQuiesced || !subs.some(deadlineRetry)))return null;
-        if(!subs.length)return null;
+        if(!subs.length && !deliveryOnly.length)return null;
         // A blocked callback is ineligible. Backoff defers only its own
         // enrollment. Do not acknowledge the upstream signal for that peer.
         const waiting=wake && this.store.state.subscriptions.some(s=>s.source===source.id && s.scope===scope &&
           s.expires>this.now() && !s.blocked && s.readRetryAt>this.now());
-        const due=!this.scansQuiesced && (!!wake || manual || subs.some(s=>s.nextPoll<=this.now() || s.failures>0));
-        if(!due && !subs.some(s=>s.pending.some(p=>!p.dead && p.nextAttempt<=this.now())))return null;
-        return{due,waiting,subscriptions:subs.map(s=>{
+        const due=subs.length>0 && !this.scansQuiesced && (!!wake || manual || subs.some(s=>s.nextPoll<=this.now() || s.failures>0));
+        if(!due && !deliveryOnly.length && !subs.some(s=>s.pending.some(p=>!p.dead && p.nextAttempt<=this.now())))return null;
+        return{due,waiting,deliveryOnly,subscriptions:subs.map(s=>{
           const recovery=due?this.profile.coverage.coverageRecoveryGap(s,source):undefined;
           return{id:s.id,generation:s.generation,baselinePending:s.baselinePending,records:structuredClone(s.records),checkpoint:structuredClone(s.checkpoint),
             ...(recovery?{coverageRecovery:{start:recovery.start,reason:recovery.reason}}:{}),
@@ -619,20 +628,21 @@ export class EventEngine {
           }this.persist();
         });if(!operatorCancellation)continue;
       }
-      for(const identity of plan.subscriptions){
-        if(failedSubscriptions?.has(identity.id))continue;
+      for(const identity of [...plan.deliveryOnly,...plan.subscriptions]){
+        if(failedSubscriptions?.has(identity.id) && (isSourceDeferred(failedSubscriptions.get(identity.id)) ||
+          !drainable(this.active(identity.id,identity.generation))))continue;
         const attempted=new Set();
         while(budget.remaining>0){
           const prepared=await this.exclusive(()=>{
             if(budget.remaining<=0)return null;
             const sub=this.active(identity.id,identity.generation);
-            if(!sub || sub.blocked || sub.readRetryAt>this.now() || !this.granted(key,epoch))return null;
+            if(!sub || sub.blocked || (sub.readRetryAt>this.now() && !drainable(sub)) || !this.granted(key,epoch))return null;
             const item=sub.pending.find(p=>!p.dead && p.nextAttempt<=this.now() && !attempted.has(p.event.eventId));
             if(!item)return null;budget.remaining--;
             return{eventId:item.event.eventId,body:JSON.stringify(item.event)};
           });if(!prepared)break;
           const sub=this.active(identity.id,identity.generation);
-          if(!sub || sub.blocked || sub.readRetryAt>this.now() || !this.granted(key,epoch))break;
+          if(!sub || sub.blocked || (sub.readRetryAt>this.now() && !drainable(sub)) || !this.granted(key,epoch))break;
           const revision=sub.configRevision;attempted.add(prepared.eventId);
           // A publisher can interlock the lease after a delivery was selected.
           try{this.store.lease?.assertHeld();}catch{this.failStorage();}

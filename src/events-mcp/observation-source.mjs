@@ -13,7 +13,9 @@ const CONTRACTS = new Set(['durable_ready', 'observe_change', 'source_emitted'])
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const MAX_SCOPES = 50;
 const temporary = ['observation_unavailable', 'observation_incomplete', 'observation_unknown'];
-const observationFailures = Object.freeze([failureLane(temporary, temporary)]);
+const observationFailures = Object.freeze([
+  failureLane(temporary, temporary), failureLane(['observation_conflict']),
+]);
 const own = Object.hasOwn;
 
 function invalid() {
@@ -82,7 +84,7 @@ function projectObservation(contract, predicate, observation, subscription, chec
   const eventId = mapRecordId(sourceId, scope, observation.source_event_id);
   const payload = digest(own(observation, 'value') ? [observation.value] : []);
   const retained = subscription.records?.[eventId];
-  if (retained !== undefined && retained !== payload) throw uncertain();
+  if (retained !== undefined && retained !== payload) throw new EventError(-32015, 'observation_conflict');
   if (retained === undefined) {
     // Refuse only this enrollment before the global transaction. A replay
     // already in the ledger remains safe even when the ledger is full.
@@ -125,13 +127,15 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
     recordType: contract === 'durable_ready' ? 'ready' : contract === 'observe_change' ? 'change' : 'occurrence',
     contract: binding,
     failures: observationFailures,
+    allowPendingRetry: reason => contract === 'source_emitted' &&
+      (reason === 'state_budget_exhausted' || reason === 'observation_conflict'),
     independentSubscriptions: true,
     ...(contract === 'observe_change' ? { changeKind: 'modified' } : { firstObservation: 'emit', changeKind: 'created' }),
     async authorize(scope, options = {}) {
       if (!source.scopes.includes(scope)) throw new EventError(-32012, 'scope_forbidden');
       return authorize(scope, options);
     },
-    async snapshot(scope, { subscriptions, signal, now = Date.now, readWithinBudget } = {}) {
+    async snapshot(scope, { subscriptions, signal, now = Date.now, readWithinBudget, allowPartial = false } = {}) {
       if (!source.scopes.includes(scope) || !Array.isArray(subscriptions) || subscriptions.length < 1) throw uncertain();
       const bySubscription = {};
       const checkpoints = {};
@@ -170,7 +174,7 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
           checkpoints[subscription.id] = { contract: binding, observation_source: projected.checkpoint };
         } catch (error) {
           if (signal?.aborted) throw new EventError(-32015, 'source_cancelled');
-          if (subscriptions.length === 1) throw error;
+          if (subscriptions.length === 1 && !allowPartial) throw error;
           // The engine consumes only allowlisted diagnostics from these local
           // errors. Never put errors into the cursor or the delivery envelope.
           if (isSourceDeferred(error) && !resumeAt.has(scope)) resumeAt.set(scope, subscription.id);
