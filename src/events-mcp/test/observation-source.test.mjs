@@ -126,7 +126,8 @@ test('partial, advisory, malformed, and UNKNOWN observations do not advance', as
   ]) {
     const source = makeSource('durable_ready', async () => observation, { predicate: { path: '/phase', equals: 'ready' } });
     await assert.rejects(source.snapshot(scope, { subscriptions: [{ id: 'sub-a', checkpoint: {}, records: {} }] }),
-      error => error instanceof EventError && error.code === -32015 && error.message === 'source_scan_uncertain');
+      error => error instanceof EventError && error.code === -32015 &&
+        error.message === (observation.value ? 'observation_incomplete' : 'source_scan_uncertain'));
   }
 });
 

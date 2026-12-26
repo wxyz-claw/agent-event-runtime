@@ -66,6 +66,7 @@ export class EventEngine {
          !/^[a-z][a-z0-9_]{0,79}$/.test(source.contract) || !Array.isArray(source.scopes) || !source.scopes.length ||
          source.scopes.length>50 || source.scopes.some(scope=>!id(scope)) || new Set(source.scopes).size!==source.scopes.length ||
          typeof source.authorize!=='function' || typeof source.snapshot!=='function' ||
+         source.independentSubscriptions!==undefined && source.independentSubscriptions!==true ||
          source.changeKind!==undefined && !CHANGES.includes(source.changeKind) ||
          source.firstObservation!==undefined && source.firstObservation!=='emit' ||
          source.retryAtDeadline!==undefined && (source.retryAtDeadline!==true || source.scopes.length!==1) ||
@@ -448,6 +449,14 @@ export class EventEngine {
   // Let a serial enrollment burst finish before body scans occupy the reader.
   // Authorization, callback verification and unsubscribe retain their deadlines.
   deferScans(){return this.enrollmentQuietMs>0 && (this.pendingEnrollments>0 || this.now()<this.enrollmentSettlesAt);}
+  #scanFailed(sub,source,error,stage,cancelled=false){
+    const diagnostic=this.profile.diagnostics.scanFailure(error,stage,this.now());
+    this.profile.coverage.openCoverageGap(sub,source,diagnostic,this.now());
+    if(cancelled)return;
+    sub.failures++;
+    sub.lastFailure=diagnostic;delete sub.lastRecoveredAt;
+    sub.readRetryAt=this.now()+this.profile.diagnostics.scanRetryDelay(diagnostic,sub.failures);
+  }
   async #pollAndDeliver(source,budget,manual,deadlineRetry,sweep,wake){
     await this.exclusive(()=>{
       const idle=!!sweep && !this.scansQuiesced && !this.store.state.subscriptions.some(s=>s.pending.length);
@@ -476,18 +485,20 @@ export class EventEngine {
         const subs=this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope && s.expires>this.now() && !s.blocked && (manual || !(s.readRetryAt>this.now())));
         if(deadlineRetry && (this.scansQuiesced || !subs.some(deadlineRetry)))return null;
         if(!subs.length)return null;
-        if(wake && this.store.state.subscriptions.some(s=>s.source===source.id && s.scope===scope &&
-          s.expires>this.now() && (s.blocked || s.readRetryAt>this.now())))return null;
+        // A blocked callback is ineligible. Backoff defers only its own
+        // enrollment. Do not acknowledge the upstream signal for that peer.
+        const waiting=wake && this.store.state.subscriptions.some(s=>s.source===source.id && s.scope===scope &&
+          s.expires>this.now() && !s.blocked && s.readRetryAt>this.now());
         const due=!this.scansQuiesced && (!!wake || manual || subs.some(s=>s.nextPoll<=this.now() || s.failures>0));
         if(!due && !subs.some(s=>s.pending.some(p=>!p.dead && p.nextAttempt<=this.now())))return null;
-        return{due,subscriptions:subs.map(s=>{
+        return{due,waiting,subscriptions:subs.map(s=>{
           const recovery=due?this.profile.coverage.coverageRecoveryGap(s,source):undefined;
           return{id:s.id,generation:s.generation,baselinePending:s.baselinePending,records:structuredClone(s.records),checkpoint:structuredClone(s.checkpoint),
             ...(recovery?{coverageRecovery:{start:recovery.start,reason:recovery.reason}}:{}),
             ...(s.observationHistory?{observationHistory:structuredClone(s.observationHistory)}:{}),pendingRecordIds:s.pending.map(p=>p.event.data.record_id)};
         })};
       });if(plan?.enrollmentPending)return;if(!plan)continue;
-      let snapshot,epoch,stage='authorization';const scanStarted=this.now();
+      let snapshot,failedSubscriptions,epoch,stage='authorization';const scanStarted=this.now();
       try{
         epoch=this.scansQuiesced?this.epoch(key):
           !manual && plan.due && attempts.get(scope)===1 && source.beginAuthorizationRecovery
@@ -499,13 +510,26 @@ export class EventEngine {
         if(plan.due && !this.scansQuiesced)snapshot=await this.leasedSnapshot(source,scope,plan,key,epoch);
         if(snapshot){
           stage='checkpoint';
-          if(snapshot.complete!==true || !snapshot.bySubscription || !snapshot.checkpoints)throw new EventError(-32015,'source_scan_uncertain');
+          // Only an explicitly independent adapter may report per-enrollment
+          // failures. Ordinary source snapshots remain all-or-nothing.
+          const partial=source.independentSubscriptions===true && snapshot.complete===false &&
+            snapshot.failures instanceof Map && snapshot.failures.size>0 &&
+            [...snapshot.failures.keys()].every(id=>plan.subscriptions.some(s=>s.id===id) &&
+              !Object.hasOwn(snapshot.bySubscription??{},id) && !Object.hasOwn(snapshot.checkpoints??{},id));
+          if((!partial && (snapshot.complete!==true || source.independentSubscriptions && snapshot.failures!==undefined)) || !snapshot.bySubscription || !snapshot.checkpoints)
+            throw new EventError(-32015,'source_scan_uncertain');
+          if(partial)failedSubscriptions=snapshot.failures;
           const committed=await this.exclusive(()=>{
             if(!this.granted(key,epoch) || wake && this.scansQuiesced)return;
             if(manual&&(this.scansQuiesced||manual.request.expires_at<=this.now()))return false;
             const diagnosticReports=[];let committedCount=0;
             for(const identity of plan.subscriptions){
               const sub=this.active(identity.id,identity.generation);if(!sub || sub.blocked)continue;
+              if(partial && snapshot.failures.has(sub.id)){
+                const error=snapshot.failures.get(sub.id);
+                if(!isSourceDeferred(error))this.#scanFailed(sub,source,error,'snapshot');
+                continue;
+              }
               const previousCheckpoint=sub.checkpoint;
               const records=snapshot.bySubscription[sub.id],checkpoint=snapshot.checkpoints[sub.id];this.validateRecords(records);
               for(const r of records)if(r.late!==undefined && (!source.lateObservation || r.late!==true) || !keys(r.context??{},source.contextKeys??[]) || (source.contextKeys??[]).some(key=>!id(r.context[key])) || r.initialize!==undefined && typeof r.initialize!=='boolean')throw new EventError(-32015,'invalid_source_observation');
@@ -552,8 +576,8 @@ export class EventEngine {
             // Diagnostic sidecars observe only DURABLE checkpoints. They never
             // authorize records or interfere with queued notification delivery.
             for(const report of diagnosticReports)try{source.checkpointCommitted(report);}catch{process.stderr.write('Checkpoint diagnostics unavailable\n');}
-            if(wake && committedCount===plan.subscriptions.length)wake.outcome='committed';
-            return committedCount>0;
+            if(wake && !plan.waiting && committedCount===plan.subscriptions.length)wake.outcome='committed';
+            return committedCount>0 && !partial;
           });
 
           if(manual)manualResult={outcome:committed?'committed':'not_committed'};
@@ -571,15 +595,13 @@ export class EventEngine {
         const operatorCancellation=this.scansQuiesced && ['source_cancelled','reader_cancelled'].includes(error?.data?.reason);
         await this.exclusive(()=>{
           for(const identity of plan.subscriptions){const sub=this.active(identity.id,identity.generation);if(!sub)continue;
-            this.profile.coverage.openCoverageGap(sub,source,this.profile.diagnostics.scanFailure(error,stage,this.now()),this.now());
-            if(!operatorCancellation){sub.failures++;
-              sub.lastFailure=this.profile.diagnostics.scanFailure(error,stage,this.now());delete sub.lastRecoveredAt;
-              sub.readRetryAt=this.now()+this.profile.diagnostics.scanRetryDelay(sub.lastFailure,sub.failures);
-            }
+            this.#scanFailed(sub,source,error,stage,operatorCancellation);
           }this.persist();
         });if(!operatorCancellation)continue;
       }
-      for(const identity of plan.subscriptions){const attempted=new Set();
+      for(const identity of plan.subscriptions){
+        if(failedSubscriptions?.has(identity.id))continue;
+        const attempted=new Set();
         while(budget.remaining>0){
           const prepared=await this.exclusive(()=>{
             if(budget.remaining<=0)return null;

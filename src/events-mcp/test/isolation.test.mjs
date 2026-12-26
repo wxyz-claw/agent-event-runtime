@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
-import {EventEngine, EventError, EventStore, createCatalog, createProfile, failureLane, observationSource} from '../index.mjs';
+import {EventEngine, EventError, EventStore, SourceDeferredError, createCatalog, createProfile, failureLane, observationSource} from '../index.mjs';
 
 test('host failure categories do not leak between catalogs in one process',()=>{
   const a=createCatalog([{id:'alpha',recordType:'task',failures:[failureLane(['demo_failure'],['demo_failure'])]}]);
@@ -54,4 +54,82 @@ test('conflicting occurrences and partial scans preserve the committed cursor th
   assert.equal(sent.length,2);
   assert.deepEqual(cursors,[null,'pos1','pos1','pos1','pos1']);
   assert.doesNotMatch(readFileSync(join(dir,'state.json'),'utf8')+sent.join(''),/fabricated-original-id|fabricated-content|fabricated-new-id|conflict/);
+});
+
+async function pair(t,read,{contract='source_emitted',predicate}={}){
+  const dir=mkdtempSync(join(tmpdir(),'events-isolation-'));
+  const store=new EventStore(dir),sent=[];
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+  const now=Date.UTC(2026,1,1);
+  const source=observationSource({id:'feed',scopeKey:'project',scopes:['demo'],pollMs:60000,contract,predicate,
+    async authorize(){},read:async(_,context)=>read(context)});
+  const catalog=createCatalog([{id:source.id,recordType:source.recordType,
+    failures:[failureLane(['temporary_outage'],['temporary_outage'],{temporary_outage:45000})]}]);
+  const engine=new EventEngine({store,owner:'demo',sources:[source],profile:createProfile(catalog),now:()=>now,
+    post:async(url,_headers,body)=>{
+      if(JSON.parse(body).type==='verification')return {ok:true,body};
+      sent.push(url);
+      return url.includes('gone.')?{ok:false,status:410}:{ok:true,status:200};
+    }});
+  const subscribe=async receiver=>(await engine.subscribe({name:'feed.'+source.recordType+'.changed',arguments:{project:'demo'},
+    delivery:{mode:'webhook',url:'https://'+receiver+'.example.test',secret:'whsec_'+randomBytes(32).toString('base64')}})).id;
+  return {subscribe,engine,now,sent,sub:id=>store.state.subscriptions.find(s=>s.id===id),
+    wake:()=>engine.wakeSource('feed','demo')};
+}
+const occurrence=value=>({version:1,contract:'source_emitted',coverage:'complete',authority:'authoritative',
+  source_event_id:'same',cursor:'position-'+value,value});
+
+test('one occurrence conflict freezes only that enrollment and the eligible peer keeps receiving wakes',async t=>{
+  let value=1;
+  const f=await pair(t,()=>occurrence(value));
+  const first=await f.subscribe('one');await f.wake();
+  const good=structuredClone(f.sub(first).checkpoint);
+  const second=await f.subscribe('two');value=2;
+  assert.equal((await f.wake()).outcome,'deferred');
+  assert.deepEqual(f.sub(first).checkpoint,good);
+  assert.equal(f.sub(first).failures,1);
+  assert.equal(f.sub(second).failures,0);
+  assert.equal(f.sub(second).checkpoint.observation_source.cursor,'position-2');
+  assert.equal(f.sent.length,2);
+  const third=await f.subscribe('three');
+  await f.wake();
+  assert.equal(f.sub(third).failures,0);
+  assert.equal(f.sent.length,3);
+});
+
+test('a blocked receiver does not veto another subscription wake',async t=>{
+  const f=await pair(t,()=>occurrence(1));
+  const gone=await f.subscribe('gone');await f.wake();
+  assert.ok(f.sub(gone).blocked);
+  await f.subscribe('healthy');
+  assert.equal((await f.wake()).outcome,'committed');
+  assert.equal(f.sent.length,2);
+});
+
+test('a real deferral leaves retry state untouched while a declared transient reason keeps its delay',async t=>{
+  let waiting;
+  const f=await pair(t,({subscriptionId})=>{
+    if(subscriptionId===waiting)throw new SourceDeferredError();
+    throw new EventError(-32015,'temporary_outage');
+  });
+  waiting=await f.subscribe('waiting');const retry=await f.subscribe('retry');
+  await f.wake();
+  assert.equal(f.sub(waiting).failures,0);
+  assert.equal(f.sub(waiting).coverageGaps,undefined);
+  assert.equal(f.sub(retry).lastFailure.reason,'temporary_outage');
+  assert.equal(f.sub(retry).readRetryAt,f.now+45000);
+});
+
+for(const scenario of ['throw','partial','unknown'])test('short bounded retry for '+scenario+' without accepting a cursor',async t=>{
+  const f=await pair(t,()=>{
+    if(scenario==='throw')throw Error('fixture-private-reader-text');
+    return {contract:'durable_ready',version:1,coverage:scenario==='partial'?'partial':'complete',
+      authority:'authoritative',cursor:'unaccepted',value:{}};
+  },{contract:'durable_ready',predicate:{path:'/ready',equals:true}});
+  const id=await f.subscribe('reader');
+  await f.wake();
+  assert.equal(f.sub(id).readRetryAt,f.now+60000);
+  assert.equal(f.sub(id).checkpoint,undefined);
+  assert.equal(f.sent.length,0);
+  assert.doesNotMatch(JSON.stringify(f.engine.status()),/fixture-private-reader-text|unaccepted/);
 });

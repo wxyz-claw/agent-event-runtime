@@ -6,6 +6,7 @@ import {
   validatePredicate,
 } from './sdk.mjs';
 import { EventError } from './webhook.mjs';
+import { isSourceDeferred } from './source-scheduling.mjs';
 
 const CONTRACTS = new Set(['durable_ready', 'observe_change', 'source_emitted']);
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
@@ -51,14 +52,14 @@ function mapRecordId(id, scope, sourceEventId) {
 }
 
 function projectObservation(contract, predicate, observation, subscription, checkpoint, sourceId, scope) {
-  if (!isAuthoritativeObservation(observation)) throw uncertain();
+  if (!isAuthoritativeObservation(observation)) throw new EventError(-32015, 'observation_incomplete');
   const rows = [];
   const next = { ...checkpoint };
   checkpointCursor(next, observation);
 
   if (contract === 'durable_ready') {
     const truth = evaluatePredicate(observation.value, predicate);
-    if (truth === 'UNKNOWN') throw uncertain();
+    if (truth === 'UNKNOWN') throw new EventError(-32015, 'observation_unknown');
     if (truth === 'TRUE' && next.matched !== true) {
       rows.push(sourceRecord('ready', digest(['durable_ready', sourceId, scope, digest(predicate)])));
       next.matched = true;
@@ -110,6 +111,7 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
     pollMs,
     recordType: contract === 'durable_ready' ? 'ready' : contract === 'observe_change' ? 'change' : 'occurrence',
     contract: binding,
+    independentSubscriptions: true,
     ...(contract === 'observe_change' ? { changeKind: 'modified' } : { firstObservation: 'emit', changeKind: 'created' }),
     async authorize(scope, options = {}) {
       if (!source.scopes.includes(scope)) throw new EventError(-32012, 'scope_forbidden');
@@ -119,33 +121,44 @@ export function observationSource({ id, scopeKey, scopes, pollMs, authorize, rea
       if (!source.scopes.includes(scope) || !Array.isArray(subscriptions) || subscriptions.length < 1) throw uncertain();
       const bySubscription = {};
       const checkpoints = {};
+      const failures = new Map();
       for (const subscription of subscriptions) {
         if (signal?.aborted) throw new EventError(-32015, 'source_cancelled');
-        const previous = readCheckpoint(subscription.checkpoint?.observation_source, binding);
-        if (contract === 'durable_ready' && previous.matched === true) {
-          bySubscription[subscription.id] = [];
-          checkpoints[subscription.id] = structuredClone(subscription.checkpoint);
-          continue;
-        }
-        let raw;
         try {
-          raw = await read(scope, {
-            checkpoint: previous.cursor === undefined ? null : previous.cursor,
-            signal,
-            now: typeof now === 'function' ? now() : now,
-            subscriptionId: subscription.id,
-          });
-        } catch {
+          const previous = readCheckpoint(subscription.checkpoint?.observation_source, binding);
+          if (contract === 'durable_ready' && previous.matched === true) {
+            bySubscription[subscription.id] = [];
+            checkpoints[subscription.id] = structuredClone(subscription.checkpoint);
+            continue;
+          }
+          let raw;
+          try {
+            raw = await read(scope, {
+              checkpoint: previous.cursor === undefined ? null : previous.cursor,
+              signal,
+              now: typeof now === 'function' ? now() : now,
+              subscriptionId: subscription.id,
+            });
+          } catch (error) {
+            if (signal?.aborted) throw new EventError(-32015, 'source_cancelled');
+            if (isSourceDeferred(error) || error instanceof EventError) throw error;
+            throw new EventError(-32015, 'observation_unavailable');
+          }
+          let observation;
+          try { observation = normalizeObservation(raw, contract); }
+          catch { throw uncertain(); }
+          const projected = projectObservation(contract, normalizedPredicate, observation, subscription, previous, id, scope);
+          bySubscription[subscription.id] = projected.rows;
+          checkpoints[subscription.id] = { contract: binding, observation_source: projected.checkpoint };
+        } catch (error) {
           if (signal?.aborted) throw new EventError(-32015, 'source_cancelled');
-          throw uncertain();
+          if (subscriptions.length === 1) throw error;
+          // The engine consumes only allowlisted diagnostics from these local
+          // errors. Never put errors into the cursor or the delivery envelope.
+          failures.set(subscription.id, error);
         }
-        let observation;
-        try { observation = normalizeObservation(raw, contract); }
-        catch { throw uncertain(); }
-        const projected = projectObservation(contract, normalizedPredicate, observation, subscription, previous, id, scope);
-        bySubscription[subscription.id] = projected.rows;
-        checkpoints[subscription.id] = { contract: binding, observation_source: projected.checkpoint };
       }
+      if (failures.size) return { complete: false, bySubscription, checkpoints, failures };
       return { complete: true, bySubscription, checkpoints };
     },
     validateCheckpoint(checkpoint, records) {
