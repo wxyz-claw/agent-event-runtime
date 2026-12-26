@@ -1,0 +1,46 @@
+{
+  "name": "events-mcp-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./sdk": "./sdk.mjs"
+  },
+  "files": [
+    "catalog.mjs",
+    "coverage-gaps.mjs",
+    "delivered-events.mjs",
+    "delivery-continuity.mjs",
+    "demo.mjs",
+    "diagnostics.mjs",
+    "dispositions.mjs",
+    "engine.mjs",
+    "hash.mjs",
+    "index.mjs",
+    "observation-source.mjs",
+    "operational-history.mjs",
+    "profile.mjs",
+    "protocol.mjs",
+    "retry-delay.mjs",
+    "sdk.mjs",
+    "source-retry.mjs",
+    "source-scheduling.mjs",
+    "store.mjs",
+    "test/delivery.test.mjs",
+    "test/isolation.test.mjs",
+    "test/observation-source.test.mjs",
+    "test/protocol.test.mjs",
+    "test/receipts.test.mjs",
+    "webhook.mjs",
+    "writer-lease.mjs"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "demo": "node demo.mjs"
+  }
+}

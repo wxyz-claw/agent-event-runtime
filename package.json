@@ -24,7 +24,8 @@
     "./configuration": {
       "types": "./src/configuration.d.mts",
       "import": "./src/configuration.mjs"
-    }
+    },
+    "./events-mcp": "./src/events-mcp/index.mjs"
   },
   "files": [
     "bin/service.mjs",
@@ -50,6 +51,35 @@
     "src/configuration.d.mts",
     "src/configuration.mjs",
     "src/delivery.mjs",
+    "src/events-mcp/LICENSE",
+    "src/events-mcp/README.md",
+    "src/events-mcp/catalog.mjs",
+    "src/events-mcp/coverage-gaps.mjs",
+    "src/events-mcp/delivered-events.mjs",
+    "src/events-mcp/delivery-continuity.mjs",
+    "src/events-mcp/demo.mjs",
+    "src/events-mcp/diagnostics.mjs",
+    "src/events-mcp/dispositions.mjs",
+    "src/events-mcp/engine.mjs",
+    "src/events-mcp/hash.mjs",
+    "src/events-mcp/index.mjs",
+    "src/events-mcp/observation-source.mjs",
+    "src/events-mcp/operational-history.mjs",
+    "src/events-mcp/package.json",
+    "src/events-mcp/profile.mjs",
+    "src/events-mcp/protocol.mjs",
+    "src/events-mcp/retry-delay.mjs",
+    "src/events-mcp/sdk.mjs",
+    "src/events-mcp/source-retry.mjs",
+    "src/events-mcp/source-scheduling.mjs",
+    "src/events-mcp/store.mjs",
+    "src/events-mcp/test/delivery.test.mjs",
+    "src/events-mcp/test/isolation.test.mjs",
+    "src/events-mcp/test/observation-source.test.mjs",
+    "src/events-mcp/test/protocol.test.mjs",
+    "src/events-mcp/test/receipts.test.mjs",
+    "src/events-mcp/webhook.mjs",
+    "src/events-mcp/writer-lease.mjs",
     "src/health.mjs",
     "src/index.mjs",
     "src/mcp.mjs",
@@ -84,6 +114,7 @@
     "check:package": "node scripts/check-package.mjs",
     "verify": "npm run check:static && npm run check:node && npm test && npm run check:package",
     "check:static": "node scripts/check-static.mjs",
-    "check:service": "node scripts/check-service.mjs"
+    "check:service": "node scripts/check-service.mjs",
+    "demo:events": "node src/events-mcp/demo.mjs"
   }
 }

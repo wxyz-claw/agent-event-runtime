@@ -2,13 +2,13 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { MAX_EVENT_BYTES, validateEvent, eventSubscriptionId } from './sdk.mjs';
+import { retryDelay } from './events-mcp/retry-delay.mjs';
 import { unknownOptions } from './options.mjs';
 
 const APP_ID = 0x41574942;
 const MAX_REPLY_BYTES = 4096;
 const MAX_SKEW_MS = 300_000;
 const MAX_RETRY_MS = 60_000;
-const MAX_RETRY_HINT_MS = 3_600_000;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const ROUTE = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/inbox$/;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -70,36 +70,6 @@ function mac(key, consumer, keyId, timestamp, body, version = 2) {
 function parseEvent(body) {
   if (body.length === 0 || body.length > MAX_EVENT_BYTES) throw new Error('invalid_event');
   return validateEvent(JSON.parse(utf8.decode(body)));
-}
-
-// Normalize the two historical HTTP-date forms to IMF-fixdate, then round-trip
-// the calendar fields and weekday. Date.parse alone accepts unrelated strings.
-function parseHttpDate(value, now) {
-  let normalized = value;
-  const rfc850 = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/.exec(value);
-  const asctime = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) ( [1-9]|\d{2}) (\d{2}:\d{2}:\d{2}) (\d{4})$/.exec(value);
-  if (rfc850) {
-    const [, weekday, day, month, shortYear, time] = rfc850;
-    const cutoff = new Date(now);
-    cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
-    const latestYear = cutoff.getUTCFullYear();
-    let year = latestYear - (latestYear - Number(shortYear)) % 100;
-    if (Date.parse(`${day} ${month} ${year} ${time} GMT`) > cutoff.getTime()) year -= 100;
-    normalized = `${weekday.slice(0, 3)}, ${day} ${month} ${year} ${time} GMT`;
-  } else if (asctime) {
-    const [, weekday, month, day, time, year] = asctime;
-    normalized = `${weekday}, ${day.replace(' ', '0')} ${month} ${year} ${time} GMT`;
-  }
-  if (normalized.length !== 29) return NaN;
-  const timestamp = Date.parse(normalized);
-  return Number.isFinite(timestamp) && new Date(timestamp).toUTCString() === normalized ? timestamp : NaN;
-}
-
-function retryDelay(value, now) {
-  if (typeof value !== 'string') return undefined;
-  if (/^\d+$/.test(value)) return Math.min(MAX_RETRY_HINT_MS, Number(value) * 1000);
-  const timestamp = parseHttpDate(value, now);
-  if (Number.isFinite(timestamp)) return Math.min(MAX_RETRY_HINT_MS, Math.max(0, timestamp - now));
 }
 
 function classifyReply(response, now) {

@@ -16,6 +16,12 @@ npm run demo
 
 The demo creates a subscription over MCP stdio and closes the client while the condition is false. A separate worker observes a generated JSON fixture becoming ready. The loopback receiver commits the event, runs its queued job and reports `"accepted":1,"processed":1`. Each run uses fresh state, a generated key and an OS-assigned port. [Run the processes separately](docs/setup.md)
 
+## Embed Events MCP
+
+Use the [Events MCP host API](src/events-mcp/README.md) when your client uses `events/list`, `events/subscribe` and signed HTTPS callbacks. Import `EventEngine`, `EventStore`, `observationSource`, `dispatcher` and `serveStdio` from `agent-event-runtime/events-mcp`. The host supplies trusted source implementations, grants and a private state directory. The entry point starts no services on import.
+
+Run `npm run demo:events` for an offline example that commits a quiet baseline, reopens the store, delivers one change and records its consumer disposition. Both APIs share the observation SDK and HTTP retry parsing. Each maintains its own transport contract and durable state format. Existing subscription clients can keep their current imports, stores and CLI commands.
+
 ## Run it as a service
 
 From a checkout you intend to keep, install the background worker and signed inbox receiver under your own account. macOS uses launchd. Linux uses a systemd user manager. The MCP client launches its stdio server separately and can disconnect while a subscription is pending.
