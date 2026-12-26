@@ -1,0 +1,423 @@
+{
+  "regressions/events/acceptance.test.mjs": [
+    "child stdio, independent webhook verification, restart, renewal and unsubscribe across scopes"
+  ],
+  "regressions/events/authorization-recovery.test.mjs": [
+    "a denial never waits, a quiesce or changed generation never retries",
+    "a missing or failed observation preserves backoff and the old checkpoint",
+    "a new session prompts one normal authorization and same-sweep delivery",
+    "a second access decision during the wait supersedes the hint",
+    "a second rejection persists and never loops or unlocks a snapshot",
+    "an operator retry consumes exactly one attempt and cannot start the automatic observer",
+    "fresh authorization followed by a failed snapshot cannot claim recovery",
+    "quiescing stops an in-flight recovery wait or early authorization without adding a failure",
+    "restart keeps the first failure and deadline without replaying the observer"
+  ],
+  "regressions/events/baseline-provenance.test.mjs": [
+    "failed persistence cannot report a committed baseline",
+    "quiet baseline diagnostics observe the durable commit without another read or notification"
+  ],
+  "regressions/events/callback-uncertainty.test.mjs": [
+    "unknown callback after remote acceptance retries at the persisted deadline with identical ID and bytes",
+    "unknown callback after restart cannot retry at subscription expiry",
+    "unknown callback after restart cannot retry under revoked source authorization"
+  ],
+  "regressions/events/catalog-isolation.test.mjs": [
+    "a transient source authorization gap preserves healthy primary and secondary catalogs",
+    "healthy catalogs remain complete and denied scopes stay omitted without a transient gap",
+    "unexpected catalog failures are not hidden by the secondary backend merge",
+    "when every existing source is unavailable, the engine rejects and secondary backend fallback reports the catalog gap"
+  ],
+  "regressions/events/combined-events.test.mjs": [
+    "changed outbox survives restart and renewal without replacing its baseline, retry identity or explicit change type",
+    "changed saved outbox still rejects an incompatible change type",
+    "created saved outbox still rejects an incompatible change type",
+    "one changed subscription preserves the separate created/modified union without replay, disappearance or initialization events"
+  ],
+  "regressions/events/coverage-gaps.test.mjs": [
+    "a declared continuity proof closes only the gap anchored to the unchanged checkpoint",
+    "a later warning from the compatible previous writer cannot be hidden by earlier gap closure evidence",
+    "a legacy warning never invents its historical start from the latest diagnostic failure",
+    "an unrelated source, malformed hint or changed checkpoint cannot claim a later recovery",
+    "engine persists a reason/start gap, retains it after process recovery, and closes only with source evidence",
+    "later verified recoveries prune only closed intervals and preserve a legacy unknown start",
+    "malformed optional saved gap metadata cannot block startup or expose arbitrary strings",
+    "partial or legacy unknown coverage requires historical reconciliation despite a later proof",
+    "restart normalizes an earlier saved legacy interval while retaining the known latest failure"
+  ],
+  "regressions/events/delivered-events.test.mjs": [
+    "delivery query timestamps compare normalized instants and reject impossible values",
+    "delivery receipts persist metadata only, preserve engine state, and expire",
+    "duplicate receipts do not extend retention or replace identity; invalid receipt files fail closed"
+  ],
+  "regressions/events/delivery-continuity.test.mjs": [
+    "acknowledged delivery identity survives restart without replaying an unchanged observation"
+  ],
+  "regressions/events/delivery-journal.test.mjs": [
+    "an interrupted first enrollment resumes only with exactly the approved outbox and catalog",
+    "consumed ACK temp cannot authorize a later loss of proof, even when the previous catalog was absent",
+    "delivered-events.json rename EIO: ENOSPC withdrawing intent preserves restart proof",
+    "delivered-events.json rename EIO: durable withdrawal permits retry and cleanup",
+    "enrolled prune with checkpoint failure: checkpoint drift",
+    "enrolled prune with checkpoint failure: full",
+    "enrolled prune with checkpoint failure: sibling drift",
+    "enrolled prune with checkpoint failure: withdrawal sync",
+    "state.json rename EIO: ENOSPC withdrawing intent preserves restart proof",
+    "state.json rename EIO: durable withdrawal permits retry and cleanup",
+    "unconsumed intent needs exact temp, previous hash and unaffected sibling before recovery"
+  ],
+  "regressions/events/diagnostics.test.mjs": [
+    "authorization and checkpoint failures retain distinct safe stages",
+    "compatible restart with a future label preserves queued delivery and checkpoint progress",
+    "diagnostic normalization does not relax subscription, checkpoint or outbox validation",
+    "future saved label restarts safely and preserves saved and fresh retry scheduling",
+    "invalid calendar dates and noncanonical timestamps fail saved-diagnostic validation",
+    "local reader cancellation retains its existing non-transient retry policy",
+    "malformed and private saved diagnostics cannot stop startup or escape into status/state",
+    "scan failure category survives restart and renewal; verified retry records recovery without clearing the gap",
+    "source failed-scope count deduplicates supported event subscriptions for the same scope",
+    "source-declared coverage classifications survive without copying arbitrary strings",
+    "throwing prototype traps retain failure and backoff for snapshot and authorization",
+    "untrusted exception messages, names, codes, causes and getters never enter durable diagnostics or status"
+  ],
+  "regressions/events/disposition-process-crash.test.mjs": [
+    "SIGKILL at ambiguous_complete_commit never automatically repeats an ambiguous notification effect",
+    "SIGKILL at checkpoint preserves event identity and receipt/ACK authority without inventing notified",
+    "SIGKILL at claim_commit never automatically repeats an ambiguous notification effect",
+    "SIGKILL at claim_temp never automatically repeats an ambiguous notification effect",
+    "SIGKILL at complete_commit never automatically repeats an ambiguous notification effect",
+    "SIGKILL at effect never automatically repeats an ambiguous notification effect",
+    "SIGKILL at outbox_removed preserves event identity and receipt/ACK authority without inventing notified",
+    "SIGKILL at receipt_commit preserves event identity and receipt/ACK authority without inventing notified",
+    "SIGKILL at receipt_temp preserves event identity and receipt/ACK authority without inventing notified",
+    "SIGKILL at remote_ack preserves event identity and receipt/ACK authority without inventing notified"
+  ],
+  "regressions/events/disposition-receipt-crash.test.mjs": [
+    "an abandoned receipt write from a stopped process does not block a later acknowledgement"
+  ],
+  "regressions/events/disposition-runtime.test.mjs": [
+    "disposition tools require a bound claim, completion and bounded readback without leaking evidence in status",
+    "unavailable disposition storage blocks effect claims while capture and transport continue"
+  ],
+  "regressions/events/dispositions.test.mjs": [
+    "a backwards consumer clock blocks claims after committed ledger activity",
+    "ambiguous notification completion and interrupted claims never authorize another effect",
+    "an expired claim becomes an unknown effect and blocks a second notification",
+    "claims bind to an acknowledged synthetic receipt and completed outcomes survive restart",
+    "invalid consumer classifications are rejected and unresolved reasons remain finite",
+    "notification evidence is caller-attested, duplicate versions are suppressed, and receipt identity is strict",
+    "unavailable authorization fails closed and fences an in-flight classification"
+  ],
+  "regressions/events/engine.test.mjs": [
+    "Engine verification and delivery carry the subscribed ID in the callback header",
+    "a pin-blocked source pauses with a recorded transient reason and recovers on the short schedule",
+    "active renewal cannot cross expiry or resurrect expired enrollment",
+    "burst work is capped and remaining durable events drain on later wakes",
+    "callback, scope, cursor, TTL and event guards reject before source or transport work",
+    "callback-gone recovery requires fresh source authorization and retains its generation and outbox",
+    "catalog access denial stops the next callback and old authorization cannot undo it",
+    "deadline invalidates pending verification before any credential commit",
+    "durable outbox retries exact identity/body after restart with fresh signing time",
+    "ended session purges secrets/outbox and cannot be extended by restart or refresh",
+    "expiry between renewal commit clock checks cannot create an unauthorized generation",
+    "failed callback verification cannot extend an active lease during reader unavailability",
+    "independent baselines, stable versions, disappearance/unread-equivalent observations and filter isolation",
+    "late authorization or verification cannot revive a denied access epoch",
+    "later subscription has its own baseline and null versions initialize silently without forgetting a known version",
+    "new session captures one start time even while the clock advances between calls",
+    "old in-flight 401 cannot invalidate a verified refresh",
+    "old in-flight 410 cannot invalidate a verified refresh",
+    "permanent callback 400 becomes blocked/dead without retry",
+    "permanent callback 410 becomes blocked/dead without retry",
+    "permanent callback 413 becomes blocked/dead without retry",
+    "pin-blocked authorization persists a short pause through restart without advancing the baseline",
+    "private storage permissions and malformed saved outboxes fail closed",
+    "reader outage near renewal retains generation, checkpoint and outbox and resumes future delivery",
+    "renewal preserves blocked revocation and rejects concurrent authorization changes or unsubscribe",
+    "source deadline bounds a hung scan while lifecycle operations remain available",
+    "stale scan cannot commit after unsubscribe/recreation",
+    "status omits callback, secret, private IDs, content and version values",
+    "storage uncertainty fails closed after a committed rename and restart retains the outbox",
+    "trusted authorization deferral preserves access, subscriptions, outbox and scan timing",
+    "trusted deferral cannot enroll or grant access; active renewal only extends the callback lease",
+    "trusted snapshot deferral preserves checkpoints and pending data without pretending success",
+    "uncertain scan retains checkpoint/version/outbox and verified retry retains a gap warning",
+    "unseen re-created subscription uses a new lifetime event identity",
+    "unsubscribe and transient access changes cancel in-flight active renewals",
+    "unsubscribe during callback prevents later sends and resurrection",
+    "unsubscribe invalidates pending verification without waiting for callback",
+    "writer lock, foreign source bindings and legacy state require explicit recovery"
+  ],
+  "regressions/events/integration-conformance.test.mjs": [
+    "observed_changes/build-status: SIGKILL/restart preserves pending event identity and never replays an acknowledged version",
+    "observed_changes/build-status: quiet enrollment, transient partial failure, version updates and cancellation"
+  ],
+  "regressions/events/interrupted-batch.test.mjs": [
+    "access revocation preserves the unprocessed batch while retaining its in-flight acknowledgement",
+    "explicit unsubscribe is durable cancellation and stops the unprocessed batch",
+    "middle outbox persistence fails after rename",
+    "middle outbox persistence fails before rename",
+    "middle receipt write fails after durable sidecar",
+    "middle receipt write fails before durable sidecar",
+    "middle transient callback failure survives source absence and restart",
+    "scan quiescence rejects cancellation until a multi-event outbox drains"
+  ],
+  "regressions/events/ledger-contract.test.mjs": [
+    "a content classification gap can be retried under a new operation",
+    "a first claim treats receipt evidence ahead of the clock as an unresolved ordering gap",
+    "a second source receipt binds its catalog metadata and isolates its record identity",
+    "aggregate status counts only currently retained authorized receipts and does not scan sources",
+    "ambiguous receipt ordering later_timestamp_different_version fences an existing claim",
+    "ambiguous receipt ordering later_timestamp_different_version fences an existing complete",
+    "ambiguous receipt ordering same_timestamp_different_version fences an existing claim",
+    "ambiguous receipt ordering same_timestamp_different_version fences an existing complete",
+    "claim expiry, restart, and a backwards clock fence incomplete effects",
+    "classification supports digest and suppression, but cannot attest a notification",
+    "corrupt ledger blocks claims while event capture and acknowledgements continue",
+    "duplicate callback at the same timestamp and version preserves the original claim",
+    "failed ledger rename preserves committed data and removes only its own temporary",
+    "full historical gap ledger blocks new effects without evicting unresolved entries",
+    "legacy completed unresolved notification is upgraded to an unknown tombstone",
+    "opaque versions enforce stale, out-of-order, and missing-record suppression",
+    "operation budget exhaustion preserves digest work after receipt expiry",
+    "receipt identity, generation, owner, scope, epoch, and missing authority stay strict",
+    "transport acknowledgement stays unclassified; durable caller evidence and duplicate operations retain their fence",
+    "two subscriptions for one version deduplicate notification evidence",
+    "unavailable authorization fails closed and fences an in-flight effect without declaring scope loss",
+    "unresolved notification consumer_interrupted blocks a same-version effect across restart",
+    "unresolved notification content_unavailable blocks a same-version effect across restart",
+    "unresolved notification effect_outcome_unknown blocks a same-version effect across restart",
+    "unresolved notification order_uncertain blocks a same-version effect across restart",
+    "unresolved notification record_unavailable blocks a same-version effect across restart",
+    "unsafe ledger permissions and displaced writer lease refuse writes"
+  ],
+  "regressions/events/maintenance-contract.test.mjs": [
+    "contract gap: quiesced status and zero scan leases do not await the underlying capture",
+    "contract gap: scan quiescence is not persisted across engine restart",
+    "contract gap: source authorization can begin after a quiesced status observation"
+  ],
+  "regressions/events/mid-sweep-retry.test.mjs": [
+    "an eligible failed scope gets a bounded retry before the remaining sweep finishes",
+    "eligible failures are ordered by retry time before the normal poll deadline",
+    "persistent transient failures get at most two attempts per scope in a sweep"
+  ],
+  "regressions/events/operational-history.test.mjs": [
+    "ack and lifecycle evidence survives generation expiry and restart without granting old reads",
+    "diagnostic write/read faults and untrusted sidecar content do not stop event work",
+    "expired outbox retained for quiesced drain is not an active subscription",
+    "history is count/time bounded and stale fixed temp files never block it",
+    "non-acknowledged pending deletion is never reported as HTTP acknowledgment",
+    "non-filesystem engine stores report unavailable diagnostics without breaking migration validation",
+    "pause, backoff, recovery, pending, dead and gone callback outcomes are fixed metadata",
+    "revocation retains diagnosis while current authorization denies generation access"
+  ],
+  "regressions/events/persistent-lifecycle.test.mjs": [
+    "expired subscriptions and signing keys are pruned at persistent restart; new lifetime baselines quietly",
+    "pause during a callback keeps its outbox and permits at-least-once retry without starting another send",
+    "persistent pause aborts an in-flight source and prevents writes after the lock is released",
+    "persistent refresh retains generation and baselines beyond a day without making TTL indefinite",
+    "persistent restart keeps baseline and exact pending retry while subscription TTL stays finite",
+    "persistent unsubscribe and terminal end purge subscription keys; lifetime binding cannot silently change"
+  ],
+  "regressions/events/polling-fairness.test.mjs": [
+    "a classified transient reader outage retries promptly without dropping its baseline or gap warning",
+    "a held source does not prevent another source from scanning again when due",
+    "a renewal expiring during verification rejects without creating a fresh lifetime",
+    "concurrent source workers share the existing twenty-delivery budget",
+    "freshness is measured only after a successful scan and survives same-generation renewal and restart",
+    "overlapping workers do not starve a healthy source after the delivery budget is exhausted",
+    "same-filter lease renewal cannot globally suppress due observations"
+  ],
+  "regressions/events/protocol.test.mjs": [
+    "MCP2 subscribed/list/call/unsubscribe successes all carry complete discriminator",
+    "stdio cancellation suppresses response and prevents pending credential commit",
+    "stdio malformed/batch/duplicate/oversized requests and private exception redaction",
+    "unsupported versions, incomplete metadata and legacy initialization fail precisely"
+  ],
+  "regressions/events/read-retry-wake.test.mjs": [
+    "a new callback shares one retry snapshot and establishes a baseline without replay",
+    "a second failure arms the longer backoff without a second attempt on the same wake",
+    "an eligible retry uses the existing delivery budget and source job",
+    "an obsolete retry cannot start a scan after blocked",
+    "an obsolete retry cannot start a scan after enrollment",
+    "an obsolete retry cannot start a scan after expired",
+    "an obsolete retry cannot start a scan after fault",
+    "an obsolete retry cannot start a scan after paused",
+    "an obsolete retry cannot start a scan after pin",
+    "an obsolete retry cannot start a scan after quiesced",
+    "an obsolete retry cannot start a scan after recovered",
+    "an obsolete retry cannot start a scan after removed",
+    "an obsolete retry cannot start a scan after replacement",
+    "simultaneous ordinary and deadline wakes share one authorization and commit"
+  ],
+  "regressions/events/receipt-contract.test.mjs": [
+    "a failed receipt rename removes its own temp and preserves the prior durable receipt",
+    "duplicate receipts preserve original identity and retention; malformed files fail closed",
+    "receipt query timestamps accept offsets and fractions and reject invalid calendar values",
+    "receipts persist metadata without changing engine state and expire at their fixed TTL",
+    "startup removes expired receipt metadata durably without another acknowledgement"
+  ],
+  "regressions/events/runtime-ack-recovery.test.mjs": [
+    "a failed receipt temp open leaves the original envelope retryable without stopping the engine",
+    "a prune-only rename error can retry without losing a surviving ACK",
+    "a writer losing its lease in flight fences subsequent work and retains unproven IDs",
+    "directory fsync failure after receipt rename fences stale prune until reopen",
+    "legacy callback ACK without event name retains subscription binding, changed identity false",
+    "legacy callback ACK without event name retains subscription binding, changed identity true",
+    "no transport ACK keeps identical retries bounded across restart; idempotent receiver acts once",
+    "only a real matching ACK can strengthen parent proof, with no extension or duplicate on restart",
+    "post-rename EIO blocks stale pruning, even before directory fsync",
+    "startup drains only the exact durable callback ACK after outbox save fails",
+    "startup refuses to infer transport success from confirmedAt ambiguity",
+    "startup refuses to infer transport success from eventName ambiguity",
+    "startup refuses to infer transport success from generation ambiguity",
+    "startup refuses to infer transport success from proof ambiguity",
+    "startup refuses to infer transport success from version ambiguity"
+  ],
+  "regressions/events/scan-lease.test.mjs": [
+    "expired quiesced callbacks remain visible and block cancellation until renewed and drained",
+    "finite lease expiry aborts an in-flight snapshot without another scheduler tick",
+    "quiescing mid-scan preserves the interruption warning while draining pending callbacks",
+    "removing one subscription preserves a shared scan authorized by another",
+    "scan quiescence drains existing callbacks and captures no new records",
+    "uncertain durable state aborts an already-running snapshot",
+    "unsubscribe cancels a planned generation before another source capture"
+  ],
+  "regressions/events/source-catalog.test.mjs": [
+    "a conflicting extension cannot partially register or change another retry policy",
+    "every declared failure retains its own bounded retry schedule"
+  ],
+  "regressions/events/source-pause-history.test.mjs": [
+    "a busy pause journal preserves more than 512 recent transitions across restart and writes",
+    "a pause history storage fault leaves recovery and the older history available",
+    "callback disappearance and verified callback renewal do not manufacture a source incident",
+    "malformed saved pause entries are dropped without leaking text or disabling later observations"
+  ],
+  "regressions/events/source-retry.test.mjs": [
+    "a failed manual retry retains the normal automatic failure count and delay algorithm",
+    "a fresh authorization denial never enters snapshot and retains ordinary revocation protection",
+    "automatic tick and a second manual request share the source job and never scan concurrently",
+    "expiry during authorization leaves the failed snapshot deadline untouched and performs no scan",
+    "expiry or quiescence after snapshot completion prevents a committed-success receipt",
+    "lost completion receipt across restart stays unknown and never executes the intent again",
+    "manual control storage corruption and unsafe request files cannot stop automatic recovery",
+    "manual retry bypasses one failed scan deadline without resetting state and succeeds only on durable commit",
+    "manual retry rejects blocked without authorization or a source read",
+    "manual retry rejects denied without authorization or a source read",
+    "manual retry rejects not_failed without authorization or a source read",
+    "manual retry rejects quiesced without authorization or a source read",
+    "manual retry rejects request_expired without authorization or a source read",
+    "manual retry rejects scope_mismatch without authorization or a source read",
+    "manual retry rejects stale_failure without authorization or a source read",
+    "manual retry rejects subscription_expired without authorization or a source read",
+    "real process kill after durable intent remains unknown on restart without a second scan",
+    "repeated and concurrent request processing makes one attempt and conflicting operation reuse is rejected",
+    "storage uncertainty after checkpoint publication returns unknown rather than claimed success",
+    "successful authorization alone cannot mark a failed, deferred or uncommitted scan successful",
+    "unrelated source scope and pending outbox are untouched by the one-scope retry"
+  ],
+  "regressions/events/store-recovery.test.mjs": [
+    "a SIGKILLed writer is recovered on restart with its state and outbox retained",
+    "a commit that fails after writing its temp removes only that temp",
+    "a constructor failure releases only its own lease",
+    "a failed exclusive temp open never removes a file it did not create",
+    "a failed write preserves the last committed state and does not poison later saves",
+    "a malformed, unsafe or symlinked legacy writer.lock still needs an operator",
+    "a proven-dead bare-PID writer.lock is recovered with state preserved",
+    "an abandoned legacy state.json.tmp never blocks a later save",
+    "an active writer excludes a second EventStore until close",
+    "an active writer in another process excludes a second EventStore",
+    "real contenders on a stale lease elect one non-overlapping writer",
+    "save fails closed when its claim is displaced and never commits",
+    "writer.lock stays the original bare decimal PID and the claim is owner-only"
+  ],
+  "regressions/events/subscription-enrollment.test.mjs": [
+    "background scans yield to enrollment and resume all scopes after a bounded quiet interval",
+    "enrollment arriving during poll authorization prevents the next body read",
+    "one complete 19-filter fixture enrollment fits bounded acknowledgment time",
+    "one complete 38-filter fixture enrollment fits bounded acknowledgment time",
+    "subscription acknowledgment verifies and commits before an asynchronous baseline starts"
+  ],
+  "regressions/events/sweep-commits.test.mjs": [
+    "a later prune in one tick commits rotation and subscription expiry",
+    "a shared prune never skips a due authorization or checkpoint",
+    "a writer losing its lease during temp fsync cannot publish new state",
+    "disk full on write 1 blocks pending retry, quiesced=false",
+    "disk full on write 1 blocks pending retry, quiesced=true",
+    "disk full on write 2 blocks pending retry, quiesced=false",
+    "disk full on write 2 blocks pending retry, quiesced=true",
+    "initial fsync failure fences all jobs, directory=false",
+    "initial fsync failure fences all jobs, directory=true",
+    "losing writer ownership mid-sweep latches a fault before source work",
+    "one real commit per idle tick, including after a concurrent tick and restart"
+  ],
+  "regressions/events/webhook.test.mjs": [
+    "HTTPS pins each freshly resolved address, keeps TLS name, never follows redirects",
+    "Standard Webhooks signature covers exact body bytes and timestamp",
+    "callback rejects credentials, plaintext, nonpublic IPv4/IPv6 and mixed DNS",
+    "overall callback deadline bounds unresolved DNS before any connection starts",
+    "verification signs unique challenges, requires 2xx and exact echo"
+  ],
+  "regressions/events/writer-lease.test.mjs": [
+    "a candidate fsync failure removes only its own unpublished candidate",
+    "a candidate open collision is never removed",
+    "a candidate write failure removes only its own unpublished candidate",
+    "a legacy writer that wins the bare-lock gap is preserved and the contender yields",
+    "a proven-dead claim entry is reclaimed and a live one is refused",
+    "a reclaimer paused after removing the stale entry cannot delete a newer claim",
+    "a release cannot remove a claim published during its final rmdir",
+    "a reused live PID in a claim entry blocks without deletion",
+    "a symlink/.. alias lock path is rejected before any claim mutation",
+    "absent lock publishes the bare PID and a single owner-only claim",
+    "an empty leftover claim directory is removable and does not block",
+    "an unsafe empty claim directory is preserved, never overwritten",
+    "interleaved reclaimer A cannot displace live reclaimer B and C also loses",
+    "legacy writer.lock classification recovers dead and refuses live, unknown, malformed and unsafe",
+    "malformed, multi-entry and unsafe claims fail closed untouched",
+    "non-canonical and unsafe lock paths fail closed without touching unrelated files",
+    "supervisor recovery releases a dead raw lock and refuses live, malformed and unsafe",
+    "unknown liveness fails closed without deleting the claim"
+  ],
+  "src/events-mcp/test/delivery.test.mjs": [
+    "a verified same-URL key rotation preserves a late ACK without resending",
+    "push wakes reauthorize, respect backoff and preserve an uncertain cursor",
+    "redrive requires a current generation and revision and only requeues an existing dead letter",
+    "server hints on 429 and 503 extend bounded backoff and survive restart"
+  ],
+  "src/events-mcp/test/isolation.test.mjs": [
+    "a blocked receiver does not veto another subscription wake",
+    "a full occurrence ledger freezes only its owner without evicting replay evidence",
+    "a mixed manual retry records the partial durable commit without claiming recovery",
+    "a peer consuming the shared budget defers a shortened read and gives it the next turn",
+    "a real deferral leaves retry state untouched while a declared transient reason keeps its delay",
+    "a stalled read is aborted before the scan deadline and both healthy peers commit",
+    "a tight scan resumes with the first unread peer and keeps its prior cursor",
+    "conflicting occurrences and partial scans preserve the committed cursor through restart",
+    "host failure categories do not leak between catalogs in one process",
+    "one occurrence conflict freezes only that enrollment and the eligible peer keeps receiving wakes",
+    "pending deliveries during observation backoff respect capacity",
+    "pending deliveries during observation backoff respect conflict",
+    "pending deliveries during observation backoff respect denial",
+    "short bounded retry for partial without accepting a cursor",
+    "short bounded retry for throw without accepting a cursor",
+    "short bounded retry for unknown without accepting a cursor"
+  ],
+  "src/events-mcp/test/observation-source.test.mjs": [
+    "EventEngine accepts the bridge checkpoint and emits opted-in first observations",
+    "durable_ready emits one stable record on the first TRUE observation",
+    "observe_change keeps independent quiet baselines and emits each distinct version",
+    "partial, advisory, malformed, and UNKNOWN observations do not advance",
+    "preview returns only observation status and predicate truth",
+    "source binding changes when contract or predicate semantics change",
+    "source_emitted hashes stable IDs, suppresses identical replay, and rejects payload conflicts"
+  ],
+  "src/events-mcp/test/protocol.test.mjs": [
+    "core dispatcher validates metadata and exposes the source neutral status tool",
+    "default engine backend retains disabled behavior and event routing",
+    "multi backend listing combines results and reports only tolerated gaps",
+    "stdio frames requests and hides unexpected error text"
+  ],
+  "src/events-mcp/test/receipts.test.mjs": [
+    "receipt and disposition factories accept an explicit synthetic source catalog"
+  ]
+}

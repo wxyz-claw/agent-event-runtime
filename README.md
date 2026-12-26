@@ -20,6 +20,8 @@ The demo creates a subscription over MCP stdio and closes the client while the c
 
 Use the [Events MCP host API](src/events-mcp/README.md) when your client uses `events/list`, `events/subscribe` and signed HTTPS callbacks. Import `EventEngine`, `EventStore`, `observationSource`, `dispatcher` and `serveStdio` from `agent-event-runtime/events-mcp`. The host supplies trusted source implementations, grants and a private state directory. The entry point starts no services on import.
 
+[Events MCP regression checks](docs/events-regressions.md) cover signed delivery, restart, rollback and consumer recovery.
+
 Run `npm run demo:events` for an offline example that commits a quiet baseline, reopens the store, delivers one change and records its consumer disposition. Both APIs share the observation SDK and HTTP retry parsing. Each maintains its own transport contract and durable state format. Existing subscription clients can keep their current imports, stores and CLI commands.
 
 ## Run it as a service
