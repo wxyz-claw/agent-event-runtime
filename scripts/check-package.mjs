@@ -31,6 +31,9 @@ try {
     import {SubscriptionStore,SubscriptionRuntime,Inbox} from 'agent-event-runtime';
     import {normalizeConfig,normalizePatch,configSummary} from 'agent-event-runtime/configuration';
     import {validatePredicate} from 'agent-event-runtime/sdk';
+    import {EventEngine,EventStore,dispatcher,observationSource,validatePredicate as validateEventsPredicate} from 'agent-event-runtime/events-mcp';
+    assert.equal(validatePredicate,validateEventsPredicate);
+    for(const fn of [EventEngine,EventStore,dispatcher,observationSource]) assert.equal(typeof fn,'function');
     import {syntheticSource} from 'agent-event-runtime/sources';
     import {serveStdio} from 'agent-event-runtime/mcp';
     import {deliverOnce} from 'agent-event-runtime/delivery';
@@ -62,6 +65,8 @@ try {
   assert.deepEqual(initialized.serverInfo,{name:'agent-event-runtime',version:manifest.version});
   const tools = replies.find(message => message.id === 2).result.tools.map(tool => tool.name);
   for (const name of ['subscribe_ready','subscribe_changes','subscribe_events','check_now']) assert.ok(tools.includes(name));
+  const events = JSON.parse(run(process.execPath,['src/events-mcp/demo.mjs'],installed));
+  assert.deepEqual(events,{baseline:0,restarted:true,deliveries:1,acknowledged:1,classification:'suppressed'});
   const demo = JSON.parse(run(process.execPath,['examples/demo.mjs'],installed));
   assert.equal(typeof demo.subscription_id,'string');
   assert.deepEqual([demo.sequence,demo.accepted,demo.processed],[1,1,1]);
