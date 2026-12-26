@@ -521,7 +521,7 @@ export class EventEngine {
           if(partial)failedSubscriptions=snapshot.failures;
           const committed=await this.exclusive(()=>{
             if(!this.granted(key,epoch) || wake && this.scansQuiesced)return;
-            if(manual&&(this.scansQuiesced||manual.request.expires_at<=this.now()))return false;
+            if(manual&&(this.scansQuiesced||manual.request.expires_at<=this.now()))return;
             const diagnosticReports=[];let committedCount=0;
             for(const identity of plan.subscriptions){
               const sub=this.active(identity.id,identity.generation);if(!sub || sub.blocked)continue;
@@ -577,10 +577,16 @@ export class EventEngine {
             // authorize records or interfere with queued notification delivery.
             for(const report of diagnosticReports)try{source.checkpointCommitted(report);}catch{process.stderr.write('Checkpoint diagnostics unavailable\n');}
             if(wake && !plan.waiting && committedCount===plan.subscriptions.length)wake.outcome='committed';
-            return committedCount>0 && !partial;
+            return committedCount>0;
           });
 
-          if(manual)manualResult={outcome:committed?'committed':'not_committed'};
+          // A scope retry must never report full recovery or deny a durable
+          // peer commit when only a subset of the independent reads succeeded.
+          if(manual){
+            if(partial && committed)manualResult={outcome:'failed',reason:'source_retry_partial_commit'};
+            else if(partial && committed===false && [...failedSubscriptions.values()].some(error=>!isSourceDeferred(error)))manualResult={outcome:'failed',reason:'source_retry_scan_failed'};
+            else manualResult={outcome:committed?'committed':'not_committed'};
+          }
         }
       }catch(error){
         if(manual)manualResult={outcome:'failed',reason:'source_retry_scan_failed'};

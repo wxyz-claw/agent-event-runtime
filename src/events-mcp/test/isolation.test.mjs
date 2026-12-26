@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
-import {EventEngine, EventError, EventStore, SourceDeferredError, createCatalog, createProfile, failureLane, observationSource} from '../index.mjs';
+import {EventEngine, EventError, EventStore, SourceDeferredError, SourceRetryControl, failureFingerprint, submitRetry, createCatalog, createProfile, failureLane, observationSource} from '../index.mjs';
 
 test('host failure categories do not leak between catalogs in one process',()=>{
   const a=createCatalog([{id:'alpha',recordType:'task',failures:[failureLane(['demo_failure'],['demo_failure'])]}]);
@@ -74,7 +74,7 @@ async function pair(t,read,{contract='source_emitted',predicate}={}){
     }});
   const subscribe=async receiver=>(await engine.subscribe({name:'feed.'+source.recordType+'.changed',arguments:{project:'demo'},
     delivery:{mode:'webhook',url:'https://'+receiver+'.example.test',secret:'whsec_'+randomBytes(32).toString('base64')}})).id;
-  return {subscribe,engine,now,sent,sub:id=>store.state.subscriptions.find(s=>s.id===id),
+  return {subscribe,engine,now,sent,dir,store,sub:id=>store.state.subscriptions.find(s=>s.id===id),
     wake:()=>engine.wakeSource('feed','demo')};
 }
 const occurrence=value=>({version:1,contract:'source_emitted',coverage:'complete',authority:'authoritative',
@@ -136,4 +136,32 @@ for(const scenario of ['throw','partial','unknown'])test('short bounded retry fo
   assert.equal(f.sub(id).checkpoint,undefined);
   assert.equal(f.sent.length,0);
   assert.doesNotMatch(JSON.stringify(f.engine.status()),/fixture-private-reader-text|unaccepted/);
+});
+
+
+test('a mixed manual retry records the partial durable commit without claiming recovery',async t=>{
+  let failed, retry=false;
+  const f=await pair(t,({subscriptionId})=>{
+    if(subscriptionId===failed)throw new EventError(-32015,'temporary_outage');
+    const row=occurrence(retry?2:1);
+    return {...row,source_event_id:retry?'next':'same'};
+  });
+  const one=await f.subscribe('one'),two=await f.subscribe('two');
+  await f.wake();
+  failed=one;
+  await f.wake();
+  assert.equal(f.sub(one).failures,1);
+  const request={operation_id:'retry_'+'1'.repeat(32),source:'feed',scope:'demo',
+    failure_fingerprint:failureFingerprint(f.store.state,'feed','demo'),expires_at:f.now+60000};
+  const control=new SourceRetryControl(f.engine);
+  submitRetry(f.dir,request,f.now);retry=true;
+  const receipt=await control.process();
+  assert.equal(f.sub(one).failures,2);
+  assert.equal(f.sub(one).checkpoint.observation_source.cursor,'position-1');
+  assert.equal(f.sub(two).checkpoint.observation_source.cursor,'position-2');
+  assert.equal(f.sent.length,3);
+  assert.equal(receipt.state,'failed');
+  assert.equal(receipt.reason,'source_retry_partial_commit');
+  assert.deepEqual(new SourceRetryControl(f.engine).receipt(request.operation_id),receipt);
+  assert.equal(submitRetry(f.dir,request,f.now).duplicate,true);
 });
