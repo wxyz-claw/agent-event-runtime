@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { canonical, digest, diffEvidence, evaluatePredicate, isAuthoritativeObservation, sealEvent } from './sdk.mjs';
+import { canonical, digest, diffEvidence, evaluatePredicate, isAuthoritativeObservation, normalizeObservation, sealEvent } from './sdk.mjs';
 
 import { configSummary, normalizeConfig } from './configuration.mjs';
 import { unknownOptions } from './options.mjs';
@@ -405,83 +405,118 @@ export class SubscriptionStore {
         this.terminal(row,'deadline','deadline_reached',now);
         return false;
       }
+      return this.#record(row,claim.token,obs,now,scheduled);
+    });
+  }
 
-      const checkpoint = JSON.parse(row.checkpoint);
-      checkpoint.reads++;
-      let {coverage,authority,code = null} = obs;
-      let truth = 'UNKNOWN';
-      let kind = null;
-      let evidence = {};
-      let seenKey;
-      let payloadHash;
-      if (isAuthoritativeObservation(obs)) {
-        payloadHash = digest(Object.hasOwn(obs,'value') ? obs.value : null);
-        let advance = true;
-        evidence = {source_digest:payloadHash};
-        if (obs.evidence) evidence.observation = obs.evidence;
-        if (row.mode === 'until') {
-          truth = evaluatePredicate(obs.value,JSON.parse(row.config).predicate);
-          if (truth === 'TRUE') kind = 'ready';
-        } else if (row.mode === 'changes') {
-          if (Object.hasOwn(checkpoint,'value')) {
-            truth = digest(checkpoint.value) === payloadHash ? 'FALSE' : 'TRUE';
-            if (truth === 'TRUE') {
-              kind = 'changed';
-              evidence.diff = diffEvidence(checkpoint.value,obs.value);
-            }
+  #full(id) {
+    return this.one('SELECT COUNT(*) AS n FROM events WHERE watch_id=?',id).n >= this.maxEventsPerSubscription - 1;
+  }
+
+  #receipt(id,key) {
+    return this.one('SELECT payload_digest FROM emitted WHERE watch_id=? AND source_event_digest=?',id,key);
+  }
+
+  // A push has no remote collection step. Serialize admission and publication in
+  // one write transaction. A previous subscription status cannot prove receipt.
+  acceptPush(sourceId, subscriptionId, observation, clock) {
+    const obs = normalizeObservation(observation,'source_emitted');
+    if (!isAuthoritativeObservation(obs) || !Object.hasOwn(obs,'value')) throw Error('invalid_observation');
+    const key = digest(obs.source_event_id);
+    const hash = digest(obs.value);
+    return this.transaction(() => {
+      const now = clock();
+      const row = this.one("SELECT * FROM watches WHERE watch_id=? AND source_id=? AND mode='emitted'",
+        subscriptionId,sourceId);
+      if (!row) return 'gone';
+      const prior = this.#receipt(subscriptionId,key);
+      if (prior) return prior.payload_digest === hash ? 'duplicate' : 'conflict';
+      if (!openStates.has(row.state) || (row.deadline_ms !== null && now >= row.deadline_ms)) return 'gone';
+      // A sender can retry after resume, lease recovery or pruning. Never spend
+      // the terminal slot or invalidate a live collector on a refused push.
+      if (row.state === 'paused' || row.next_read_ms !== null || row.collect_until_ms > now ||
+          this.#full(subscriptionId)) return 'busy';
+      this.#record(row,null,obs,now,false);
+      if (this.#receipt(subscriptionId,key)?.payload_digest !== hash) throw Error('store_error');
+      return 'accepted';
+    });
+  }
+
+  #record(row, token, obs, now, scheduled) {
+    const checkpoint = JSON.parse(row.checkpoint);
+    checkpoint.reads++;
+    let {coverage,authority,code = null} = obs;
+    let truth = 'UNKNOWN';
+    let kind = null;
+    let evidence = {};
+    let seenKey;
+    let payloadHash;
+    if (isAuthoritativeObservation(obs)) {
+      payloadHash = digest(Object.hasOwn(obs,'value') ? obs.value : null);
+      let advance = true;
+      evidence = {source_digest:payloadHash};
+      if (obs.evidence) evidence.observation = obs.evidence;
+      if (row.mode === 'until') {
+        truth = evaluatePredicate(obs.value,JSON.parse(row.config).predicate);
+        if (truth === 'TRUE') kind = 'ready';
+      } else if (row.mode === 'changes') {
+        if (Object.hasOwn(checkpoint,'value')) {
+          truth = digest(checkpoint.value) === payloadHash ? 'FALSE' : 'TRUE';
+          if (truth === 'TRUE') {
+            kind = 'changed';
+            evidence.diff = diffEvidence(checkpoint.value,obs.value);
+          }
+        }
+      } else {
+        seenKey = digest(obs.source_event_id);
+        const prior = this.#receipt(row.watch_id,seenKey);
+        if (prior) {
+          if (prior.payload_digest === payloadHash) {
+            // A trusted reader may consume a replay at a new continuation position.
+            // An unsolicited duplicate cannot move the reader's cursor.
+            advance = scheduled;
+            truth = 'FALSE';
+          } else {
+            advance = false;
+            coverage = 'failed';
+            code = 'source_invalid';
           }
         } else {
-          seenKey = digest(obs.source_event_id);
-          const prior = this.one('SELECT payload_digest FROM emitted WHERE watch_id=? AND source_event_digest=?',row.watch_id,seenKey);
-          if (prior) {
-            if (prior.payload_digest === payloadHash) {
-              // A trusted reader may consume a replay at a new continuation position.
-              // An unsolicited duplicate cannot move the reader's cursor.
-              advance = scheduled;
-              truth = 'FALSE';
-            } else {
-              advance = false;
-              coverage = 'failed';
-              code = 'source_invalid';
-            }
-          } else {
-            truth = 'TRUE';
-            kind = 'emitted';
-            evidence.source_event_digest = seenKey;
-          }
+          truth = 'TRUE';
+          kind = 'emitted';
+          evidence.source_event_digest = seenKey;
         }
+      }
 
-        // Reserve one event slot for a terminal outcome, including explicit capacity exhaustion.
-        // The limit counts retained events, so retention lets a long-lived watch continue.
-        if (kind && kind !== 'ready' &&
-            this.one('SELECT COUNT(*) AS n FROM events WHERE watch_id=?',row.watch_id).n >= this.maxEventsPerSubscription - 1) {
-          this.terminal(row,'error','capacity',now);
-          return false;
-        }
-        if (advance) {
-          if (Object.hasOwn(obs,'cursor')) checkpoint.cursor = obs.cursor;
-          if (row.mode !== 'emitted') checkpoint.value = obs.value;
-        }
-      } else if (!code) {
-        code = coverage === 'failed' ? 'coverage_failed' : coverage === 'partial' ? 'coverage_partial' : 'advisory';
+      // Reserve one event slot for a terminal outcome, including explicit capacity exhaustion.
+      // The limit counts retained events, so retention lets a long-lived watch continue.
+      if (kind && kind !== 'ready' && this.#full(row.watch_id)) {
+        this.terminal(row,'error','capacity',now);
+        return false;
       }
-      if (kind === 'emitted') this.run('INSERT INTO emitted VALUES (?,?,?)',row.watch_id,seenKey,payloadHash);
-      if (kind) this.append(row,kind,evidence,now);
-      const state = kind === 'ready' ? 'ready' : 'active';
-      this.run(`UPDATE manual_checks SET state='completed',completed_ms=?,truth=?,coverage=?,code=?,token=NULL
-        WHERE watch_id=? AND state='running' AND token=?`,now,truth,coverage,code,row.watch_id,claim.token);
-      if (state === 'ready') {
-        this.bump(row.watch_id);
-        this.supersede(row.watch_id,now);
+      if (advance) {
+        if (Object.hasOwn(obs,'cursor')) checkpoint.cursor = obs.cursor;
+        if (row.mode !== 'emitted') checkpoint.value = obs.value;
       }
-      const queued = this.one("SELECT 1 AS n FROM manual_checks WHERE watch_id=? AND state='queued'",row.watch_id);
-      const due = queued ? now : now + row.interval_ms;
-      this.run(`UPDATE watches SET checkpoint=?,coverage=?,authority=?,truth=?,code=?,state=?,next_read_ms=?,
-        collect_token=NULL,collect_until_ms=NULL WHERE watch_id=?`,
-        JSON.stringify(checkpoint),coverage,authority,truth,code,state,
-        state === 'active' && scheduled ? due : null,row.watch_id);
-      return true;
-    });
+    } else if (!code) {
+      code = coverage === 'failed' ? 'coverage_failed' : coverage === 'partial' ? 'coverage_partial' : 'advisory';
+    }
+    if (kind === 'emitted') this.run('INSERT INTO emitted VALUES (?,?,?)',row.watch_id,seenKey,payloadHash);
+    if (kind) this.append(row,kind,evidence,now);
+    const state = kind === 'ready' ? 'ready' : 'active';
+    this.run(`UPDATE manual_checks SET state='completed',completed_ms=?,truth=?,coverage=?,code=?,token=NULL
+      WHERE watch_id=? AND state='running' AND token=?`,now,truth,coverage,code,row.watch_id,token);
+    if (state === 'ready') {
+      this.bump(row.watch_id);
+      this.supersede(row.watch_id,now);
+    }
+    const queued = this.one("SELECT 1 AS n FROM manual_checks WHERE watch_id=? AND state='queued'",row.watch_id);
+    const due = queued ? now : now + row.interval_ms;
+    this.run(`UPDATE watches SET checkpoint=?,coverage=?,authority=?,truth=?,code=?,state=?,next_read_ms=?,
+      collect_token=NULL,collect_until_ms=NULL WHERE watch_id=?`,
+      JSON.stringify(checkpoint),coverage,authority,truth,code,state,
+      state === 'active' && scheduled ? due : null,row.watch_id);
+    return true;
   }
 
   syncRoute(consumerId, fingerprint, now) {

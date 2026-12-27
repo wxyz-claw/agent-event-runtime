@@ -34,7 +34,10 @@ try {
     import {EventEngine,EventStore,dispatcher,observationSource,validatePredicate as validateEventsPredicate} from 'agent-event-runtime/events-mcp';
     assert.equal(validatePredicate,validateEventsPredicate);
     for(const fn of [EventEngine,EventStore,dispatcher,observationSource]) assert.equal(typeof fn,'function');
-    import {syntheticSource} from 'agent-event-runtime/sources';
+    import {syntheticSource,createWebhookSource} from 'agent-event-runtime/sources';
+    import {createWebhookSource as rootWebhookSource} from 'agent-event-runtime';
+    assert.equal(typeof createWebhookSource,'function');
+    assert.equal(rootWebhookSource,createWebhookSource);
     import {serveStdio} from 'agent-event-runtime/mcp';
     import {deliverOnce} from 'agent-event-runtime/delivery';
     for (const fn of [SubscriptionStore,SubscriptionRuntime,Inbox,syntheticSource,serveStdio,deliverOnce]) assert.equal(typeof fn,'function');

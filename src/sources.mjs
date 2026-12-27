@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { normalizeObservation } from './sdk.mjs';
 
+export { createWebhookSource } from './webhook-source.mjs';
+
 const VALUE_BYTES = 65_536;
 const META_BYTES = 131_072;
 const DEFAULT_TIMEOUT_MS = 2_000;
