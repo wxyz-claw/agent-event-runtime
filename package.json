@@ -73,6 +73,7 @@
     "regressions/events/persistent-lifecycle.test.mjs",
     "regressions/events/polling-fairness.test.mjs",
     "regressions/events/protocol.test.mjs",
+    "regressions/events/queue-pressure.test.mjs",
     "regressions/events/read-retry-wake.test.mjs",
     "regressions/events/receipt-contract.test.mjs",
     "regressions/events/receipt-fixture.mjs",

@@ -10,6 +10,7 @@ fixtures bind to an ephemeral loopback port and never contact a provider.
 | --- | --- |
 | A restart replays old records or a renewal resets the outbox | Quiet independent baselines, unchanged checkpoints, stable generations, exact signed retries and unsubscribe in a child stdio session |
 | A failed or partial read looks like a successful scan | Retry deadlines, stale authorization, retained gaps, proof-bound closure, bounded pause history and checkpoint commit order |
+| Queue overflow prevents durable retries | Boundary and overflow, principal and epoch fences, rollback, per-peer failures, restart, fairness, retry limits and cross-scope capacity |
 | A slow source stalls the rest | Per-source jobs, deadline wakes, enrollment fairness, shared delivery budgets and quiescence |
 | A dead writer blocks restart or two writers publish | Lease ownership, crash recovery, temporary files, permissions and writes fenced on uncertain durability |
 | A lost callback response is mistaken for durable success | Stable event IDs and bytes, ACK reconciliation, post-rename errors, interrupted batches and expiry or revocation before retry |

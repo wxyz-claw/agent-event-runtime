@@ -137,3 +137,35 @@ test('a writer losing its lease during temp fsync cannot publish new state',asyn
   assert.deepEqual(disk(h),before);
   h.restart();assert.deepEqual(disk(h),before);
 });
+
+test('idle sweeps skip empty scope copies and still read a peer enrolled during the sweep',async t=>{
+  const observed=[];
+  const source={...syntheticSource({startedAt:0,observe:async scope=>{
+    observed.push(scope);
+    if(scope==='alpha')await h.engine.subscribe(h.params('created','beta'));
+    return [];
+  }}),scopes:['alpha','beta','unused1','unused2','unused3']};
+  const h=setup(t,{sources:[source]});
+  await h.engine.subscribe(h.params());
+  await h.engine.tick();
+  assert.deepEqual(observed,['alpha','beta']);
+  const original=globalThis.structuredClone;
+  let copies=0;
+  globalThis.structuredClone=(value,...args)=>{
+    if(value===h.store.state)copies++;
+    return original(value,...args);
+  };
+  try{await h.engine.tick();}finally{globalThis.structuredClone=original;}
+  assert.ok(copies<=3,'only the prune and two occupied scopes need rollback snapshots');
+  assert.deepEqual(observed,['alpha','beta']);
+  const state=disk(h);
+  await assert.rejects(h.engine.exclusive(()=>{h.store.state.subscriptions=[];throw Error('rollback');}),/rollback/);
+  assert.deepEqual(h.store.state,state);
+});
+
+test('a session expiring after prune is fenced even when no scope has subscriptions',async t=>{
+  const h=setup(t,{sessionMs:5000});
+  countCommits(h,n=>{if(n===1)h.advance(5000);});
+  await assert.rejects(h.engine.tick(),{data:{reason:'session_ended'}});
+  assert.equal(disk(h).session.ended,true);
+});

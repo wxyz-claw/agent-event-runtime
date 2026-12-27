@@ -234,6 +234,21 @@
     "stdio malformed/batch/duplicate/oversized requests and private exception redaction",
     "unsupported versions, incomplete metadata and legacy initialization fail precisely"
   ],
+  "regressions/events/queue-pressure.test.mjs": [
+    "a batch too large for an empty queue keeps its cursor and normal backoff",
+    "a concurrent same-principal enrollment defers the stale read without a failure penalty",
+    "a failed pressure commit stops before the first callback",
+    "a full but admissible projection commits exactly at the queue boundary",
+    "a peer beyond one pressure budget gets a turn across restart",
+    "a successful login or a source budget error cannot authorize a pressure drain",
+    "an intervening authorization or quiesce fences the next attempt and keeps the ACK",
+    "capacity held in a different scope schedules a retry without borrowing its authority",
+    "capacity retries retain identical bytes across restart and a settled ACK stays removed",
+    "capacity rollback preserves independent failure evidence and deferral",
+    "pending overflow rolls back the whole observation and drains only durable work fairly",
+    "persistent 503s keep backoff and stop at the dead letter until exact redrive",
+    "quiescence and a smaller page after an account switch cannot unlock held events"
+  ],
   "regressions/events/read-retry-wake.test.mjs": [
     "a new callback shares one retry snapshot and establishes a baseline without replay",
     "a second failure arms the longer backoff without a second attempt on the same wake",
@@ -340,12 +355,14 @@
   ],
   "regressions/events/sweep-commits.test.mjs": [
     "a later prune in one tick commits rotation and subscription expiry",
+    "a session expiring after prune is fenced even when no scope has subscriptions",
     "a shared prune never skips a due authorization or checkpoint",
     "a writer losing its lease during temp fsync cannot publish new state",
     "disk full on write 1 blocks pending retry, quiesced=false",
     "disk full on write 1 blocks pending retry, quiesced=true",
     "disk full on write 2 blocks pending retry, quiesced=false",
     "disk full on write 2 blocks pending retry, quiesced=true",
+    "idle sweeps skip empty scope copies and still read a peer enrolled during the sweep",
     "initial fsync failure fences all jobs, directory=false",
     "initial fsync failure fences all jobs, directory=true",
     "losing writer ownership mid-sweep latches a fault before source work",

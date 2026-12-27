@@ -20,6 +20,15 @@ const keys=(value,expected)=>value && typeof value==='object' && !Array.isArray(
 const iso=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
 const dataKeys=s=>['source',s.scopeKey,'record_id','version','change_type','observed_at',...(s.contextKeys??[])];
 export const stateBinding=(owner,maxTtlMs,sessionMs,sources)=>digest([owner,maxTtlMs,sessionMs,sources.map(s=>[s.id,s.recordType,s.scopeKey,[...s.scopes].sort(),s.contract,...(s.firstObservation?[s.firstObservation]:[]),...(s.changeKind?[s.changeKind]:[])]).sort()]);
+// A trusted source opts in with a synchronous principal digest. Never treat
+// an async result as proof or let a rejected optional proof escape the job.
+function bindingOf(read){
+  try{
+    const value=read();
+    if(typeof value==='string' && /^[a-f0-9]{64}$/.test(value))return value;
+    if(value && typeof value.then==='function')Promise.resolve(value).catch(()=>{});
+  }catch{}
+}
 function observationCounts(source,subscriptions){
  if(!source.observationCounts)return{};
  const result={};
@@ -47,6 +56,10 @@ async function bounded(operation,milliseconds,parentSignal,shortened=false){
 // Sources own authorization and scan evidence. The engine sees only stable
 // identifiers/versions, opaque checkpoints and explicit complete observations.
 export class EventEngine {
+  // Only the live authorization decision can attest an opaque checkpoint.
+  // A new decision fences an older drain even when its access epoch is unchanged.
+  #pendingGrants=new Map();
+  #boundSources=new Set();
   constructor({store,owner,sources,profile,retiredSources=[],post=webhookPost,now=Date.now,maxTtlMs=600000,sessionMs=1800000,sourceTimeoutMs=180000,authorizeTimeoutMs=60000,enrollmentQuietMs=0,retainDelivery,readerDiagnostics,dispositionStatus}) {
     if(!id(owner) || !Array.isArray(sources) || !sources.length || sources.length>10)throw new Error('explicit_owner_and_sources_required');
     this.store=store;this.owner=owner;this.sources=new Map();this.post=post;this.now=now;this.maxTtlMs=maxTtlMs;
@@ -71,10 +84,12 @@ export class EventEngine {
          source.firstObservation!==undefined && source.firstObservation!=='emit' ||
          source.retryAtDeadline!==undefined && (source.retryAtDeadline!==true || source.scopes.length!==1) ||
          source.beginAuthorizationRecovery!==undefined && typeof source.beginAuthorizationRecovery!=='function' ||
+         source.pendingBinding!==undefined && typeof source.pendingBinding!=='function' ||
          source.checkpointCommitted!==undefined && typeof source.checkpointCommitted!=='function' ||
          !Number.isSafeInteger(source.pollMs) || source.pollMs<60000 || this.sources.has(source.id))throw new Error('invalid_source_contract');
       if(source.contextKeys!==undefined && (!Array.isArray(source.contextKeys) || source.contextKeys.length>2 || new Set(source.contextKeys).size!==source.contextKeys.length || source.contextKeys.some(key=>!/^[a-z][a-z0-9_]{0,31}$/.test(key) || dataKeys({...source,contextKeys:[]}).includes(key))))throw new Error('invalid_source_context');
       this.sources.set(source.id,source);
+      if(source.pendingBinding)this.#boundSources.add(source.id);
     }
     this.profile=profile??createProfile(createCatalog(sources.map(({id,recordType,failures,continuityProofs})=>({id,recordType,failures,continuityProofs}))));
     this.retiredSources=new Map();
@@ -139,10 +154,12 @@ export class EventEngine {
       seen.add(r.id);
     }
   }
-  budget(){
+  budget(pendingLimit){
     const subs=this.store.state.subscriptions;
-    if(subs.some(s=>Object.keys(s.records).length>MAX_SUBSCRIPTION_RECORDS) || subs.reduce((n,s)=>n+Object.keys(s.records).length,0)>LIMITS.records || subs.reduce((n,s)=>n+s.pending.length,0)>LIMITS.pending)
+    if(subs.some(s=>Object.keys(s.records).length>MAX_SUBSCRIPTION_RECORDS) || subs.reduce((n,s)=>n+Object.keys(s.records).length,0)>LIMITS.records)
       throw new EventError(-32015,'state_budget_exhausted');
+    if(subs.reduce((n,s)=>n+s.pending.length,0)>LIMITS.pending)
+      throw pendingLimit?.()??new EventError(-32015,'state_budget_exhausted');
   }
   persist(){this.#commit(()=>this.store.save());}
   failStorage(){
@@ -206,9 +223,15 @@ export class EventEngine {
     this.persist();
   }
   pause(){this.paused=true;this.sessionController.abort(new EventError(-32015,'source_cancelled'));}
-  exclusive(operation){
+  exclusive(operation){return this.#exclusive(operation);}
+  #exclusive(operation, idlePlan){
     const work=this.queue.then(async()=>{
-      this.checkSession();const before=structuredClone(this.store.state);
+      this.checkSession();
+      // Only an ordinary tick's empty scope has no operation to roll back.
+      // Check membership inside this queue, after any queued enrollment.
+      if(idlePlan && !this.scansQuiesced && !this.store.state.subscriptions.some(s=>s.source===idlePlan.source && s.scope===idlePlan.scope))
+        return await (this.deferScans()?{enrollmentPending:true}:null);
+      const before=structuredClone(this.store.state);
       try{return await operation();}catch(error){if(!this.storageFault)this.store.state=before;throw error;}
     });this.queue=work.catch(()=>{});return work;
   }
@@ -233,7 +256,14 @@ export class EventEngine {
   granted(key,epoch){const a=this.store.state.access[key];return a?.status==='authorized' && a.epoch===epoch;}
   async authorize(source,scope,recoverySignal){
     const key=group(source.id,scope),epoch=this.epoch(key);
-    try{await bounded(signal=>source.authorize(scope,{signal}),this.authorizeTimeoutMs,recoverySignal??this.sessionController.signal);}catch(error){
+    let binding;
+    try{
+      const decision=await bounded(signal=>source.authorize(scope,{signal}),this.authorizeTimeoutMs,recoverySignal??this.sessionController.signal);
+      if(this.#boundSources.has(source.id)){
+        binding=bindingOf(()=>decision?.pendingBinding);
+        if(!binding)throw new EventError(-32015,'source_unavailable');
+      }
+    }catch(error){
       // Stopping an optional early recheck leaves the original pause intact.
       if(recoverySignal?.aborted)throw recoverySignal.reason;
       // A trusted scheduling deferral is not an authorization result. It must
@@ -242,6 +272,7 @@ export class EventEngine {
       const diagnostic=this.profile.diagnostics.scanFailure(error,'authorization',this.now()),denied=diagnostic.exception_type==='event_error' && diagnostic.code===-32012;
       await this.exclusive(()=>{
         if(recoverySignal?.aborted)throw recoverySignal.reason;
+        this.#pendingGrants.delete(key);
         this.store.state.access[key]={epoch:this.epoch(key)+1,status:denied?'denied':'unavailable'};
         for(const sub of this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope)){
           sub.blocked||=denied;this.profile.coverage.openCoverageGap(sub,source,diagnostic,this.now());sub.failures++;
@@ -267,6 +298,7 @@ export class EventEngine {
              sub.lastFailure?.stage==='authorization' && sub.readRetryAt>this.now())sub.readRetryAt=this.now();
         }
       }
+      if(binding)this.#pendingGrants.set(key,{binding});
       this.store.state.access[key]={epoch,status:'authorized'};this.persist();return epoch;
     });
   }
@@ -499,7 +531,7 @@ export class EventEngine {
       const scope=candidates.sort((a,b)=>Number(retryReady(b))-Number(retryReady(a)) || dueAt(a)-dueAt(b))[0];
       if(scope===undefined)break;attempts.set(scope,attempts.get(scope)+1);
       const key=group(source.id,scope);
-      const plan=await this.exclusive(()=>{
+      const plan=await this.#exclusive(()=>{
         if(manual){retryTarget(this,manual.request);manual.recordIntent();}
         if(this.deferScans() || wake && this.scansQuiesced)return{enrollmentPending:true};
         const eligible=this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope && s.expires>this.now() && !s.blocked);
@@ -520,14 +552,22 @@ export class EventEngine {
             ...(recovery?{coverageRecovery:{start:recovery.start,reason:recovery.reason}}:{}),
             ...(s.observationHistory?{observationHistory:structuredClone(s.observationHistory)}:{}),pendingRecordIds:s.pending.map(p=>p.event.data.record_id)};
         })};
-      });if(plan?.enrollmentPending)return;if(!plan)continue;
-      let snapshot,failedSubscriptions,epoch,stage='authorization';const scanStarted=this.now();
+      },sweep && {source:source.id,scope});if(plan?.enrollmentPending)return;if(!plan)continue;
+      let snapshot,failedSubscriptions,epoch,grant,pressure,stage='authorization';
+      const scanStarted=this.now();
+      // Never infer this condition from a diagnostic string. Record and byte
+      // limits, invalid checkpoints and source errors do not unlock delivery.
+      let pendingLimit,generated=0;
+      const currentGrant=()=>grant && grant===this.#pendingGrants.get(key);
+      const bound=checkpoint=>currentGrant() &&
+        bindingOf(()=>source.pendingBinding(scope,structuredClone(checkpoint)))===grant.binding;
       try{
         epoch=this.scansQuiesced?this.epoch(key):
           !manual && plan.due && attempts.get(scope)===1 && source.beginAuthorizationRecovery
             ?await this.authorizePoll(source,scope,plan):await this.authorize(source,scope);
         if(!this.granted(key,epoch))continue;
         if(this.deferScans() || wake && this.scansQuiesced)return;
+        if(!this.scansQuiesced)grant=this.#pendingGrants.get(key);
         stage='snapshot';
         if(manual&&manual.request.expires_at<=this.now())throw new EventError(-32015,'source_retry_request_expired');
         if(plan.due && !this.scansQuiesced)snapshot=await this.leasedSnapshot(source,scope,plan,key,epoch);
@@ -543,7 +583,9 @@ export class EventEngine {
             throw new EventError(-32015,'source_scan_uncertain');
           if(partial)failedSubscriptions=snapshot.failures;
           const committed=await this.exclusive(()=>{
-            if(!this.granted(key,epoch) || wake && this.scansQuiesced)return;
+            // A concurrent enrollment can supersede this decision without
+            // revoking the scope. Defer, never penalize the new generation.
+            if(!this.granted(key,epoch) || grant && !currentGrant() || wake && this.scansQuiesced)return;
             if(manual&&(this.scansQuiesced||manual.request.expires_at<=this.now()))return;
             const diagnosticReports=[];let committedCount=0;
             for(const identity of plan.subscriptions){
@@ -557,6 +599,10 @@ export class EventEngine {
               const records=snapshot.bySubscription[sub.id],checkpoint=snapshot.checkpoints[sub.id];this.validateRecords(records);
               for(const r of records)if(r.late!==undefined && (!source.lateObservation || r.late!==true) || !keys(r.context??{},source.contextKeys??[]) || (source.contextKeys??[]).some(key=>!id(r.context[key])) || r.initialize!==undefined && typeof r.initialize!=='boolean')throw new EventError(-32015,'invalid_source_observation');
               if(!checkpoint || typeof checkpoint!=='object' || Array.isArray(checkpoint) || checkpoint.contract!==source.contract || Buffer.byteLength(JSON.stringify(checkpoint))>65536)throw new EventError(-32015,'invalid_source_checkpoint');
+              // A smaller subsequent page must not let an account switch
+              // overwrite the old binding or unlock a previously held outbox.
+              if(this.#boundSources.has(source.id) && (!bound(checkpoint) || !sub.baselinePending && !bound(previousCheckpoint)))
+                throw new EventError(-32015,'invalid_source_checkpoint');
               if(sub.baselinePending && source.firstObservation==='emit')sub.baselinePending=false;
               if(sub.baselinePending){sub.records=Object.fromEntries(records.map(r=>[r.id,r.version]));sub.baselinePending=false;}
               else for(const r of records){
@@ -567,7 +613,7 @@ export class EventEngine {
                 const observed=new Date(this.now()).toISOString(),sequence=++sub.sequence;
                 const event={eventId:'evt_'+digest([sub.id,sub.generation,r.id,sequence,r.version]),name:sub.name,timestamp:observed,
                   data:{source:source.id,[source.scopeKey]:scope,record_id:r.id,version:r.version,change_type:change,observed_at:observed,...(r.context??{}),...(r.late?{late:true}:{})},cursor:null};
-                sub.pending.push({event,attempts:0,nextAttempt:0});
+                sub.pending.push({event,attempts:0,nextAttempt:0});generated++;
               }
               if(snapshot.retainRecordIds?.[sub.id]!==undefined){
                 if(source.retention!=='observed_window_and_pending_v1')throw new EventError(-32015,'invalid_source_checkpoint');
@@ -590,11 +636,15 @@ export class EventEngine {
               committedCount++;
               if(source.checkpointCommitted)diagnosticReports.push({previousCheckpoint:structuredClone(previousCheckpoint),checkpoint:structuredClone(sub.checkpoint),committedAt:this.now()});
             }
-            this.budget();
             // Reject an oversized observation while exclusive() can still roll
             // it back. Leave room for failure diagnostics and queued retries.
             if(snapshot.observationHistories && Buffer.byteLength(JSON.stringify(this.store.state))>MAX_STATE_BYTES-65536)
               throw new EventError(-32015,'state_budget_exhausted');
+            this.budget(()=>{
+              const error=new EventError(-32015,'state_budget_exhausted');
+              if(!snapshot.observationHistories && Buffer.byteLength(JSON.stringify(this.store.state))>MAX_STATE_BYTES-65536)return error;
+              pendingLimit=error;return error;
+            });
             this.persist();
             // Diagnostic sidecars observe only DURABLE checkpoints. They never
             // authorize records or interfere with queued notification delivery.
@@ -623,26 +673,65 @@ export class EventEngine {
         if(epoch===undefined || !this.granted(key,epoch))continue; // Authorization already persisted its failure/backoff.
         const operatorCancellation=this.scansQuiesced && ['source_cancelled','reader_cancelled'].includes(error?.data?.reason);
         await this.exclusive(()=>{
+          if(!this.granted(key,epoch) || grant && !currentGrant())return;
+          if(pendingLimit && error===pendingLimit && currentGrant() && !this.scansQuiesced){
+            // exclusive() already restored the entire pre-scan state. Only
+            // successful reads may prove continuity with that durable state.
+            pressure=plan.subscriptions.filter(({id,generation})=>{
+              const sub=this.active(id,generation);
+              if(!sub || sub.blocked || sub.baselinePending || failedSubscriptions?.has(id) ||
+                 sub.source!==source.id || sub.scope!==scope || !sub.pending.some(p=>!p.dead))return false;
+              return bound(sub.checkpoint) && bound(snapshot.checkpoints[id]);
+            });
+          }
           for(const identity of plan.subscriptions){const sub=this.active(identity.id,identity.generation);if(!sub)continue;
+            if(pressure && failedSubscriptions?.has(sub.id)){
+              const failure=failedSubscriptions.get(sub.id);
+              if(!isSourceDeferred(failure))this.#scanFailed(sub,source,failure,'snapshot');
+              continue;
+            }
             this.#scanFailed(sub,source,error,stage,operatorCancellation);
+            // Retry the atomic batch on a later normal sweep. Never persist a
+            // permit or use an old diagnosis to bypass fresh source checks.
+            if(pressure && (pressure.length || generated<=LIMITS.pending)){
+              // Capacity can be held by another scope. Back off when there
+              // is no local work to drain, without touching that other scope.
+              const delay=pressure.length?60000:60000*2**Math.min(5,sub.failures-1);
+              sub.readRetryAt=Math.min(sub.readRetryAt,this.now()+delay);
+            }
           }this.persist();
-        });if(!operatorCancellation)continue;
+        });if(!operatorCancellation && !pressure?.length)continue;
       }
-      for(const identity of [...plan.deliveryOnly,...plan.subscriptions]){
+      const order=pressure??[...plan.deliveryOnly,...plan.subscriptions];
+      const attemptsByPeer=new Map();
+      let allowance=Infinity;
+      if(pressure){
+        // Rotate across sweeps too. A restart may interrupt this loop, so use
+        // the already durable failure count, never a new delivery cursor.
+        const round=Math.max(...pressure.map(p=>this.active(p.id,p.generation)?.failures??1))-1;
+        const others=this.store.state.subscriptions.filter(s=>(s.source!==source.id || s.scope!==scope) &&
+          !s.blocked && s.expires>this.now() && s.pending.some(p=>!p.dead && p.nextAttempt<=this.now()));
+        allowance=Math.max(1,Math.floor(LIMITS.deliveries*order.length/(order.length+others.length)));
+        order.push(...order.splice(0,(round*allowance)%order.length));
+      }
+      const maySend=sub=>sub && !sub.blocked && this.granted(key,epoch) &&
+        (!this.#boundSources.has(source.id) || !this.scansQuiesced && bound(sub.checkpoint)) &&
+        (pressure || !(sub.readRetryAt>this.now()) || drainable(sub));
+      for(const identity of order){
         if(failedSubscriptions?.has(identity.id) && (isSourceDeferred(failedSubscriptions.get(identity.id)) ||
           !drainable(this.active(identity.id,identity.generation))))continue;
-        const attempted=new Set();
-        while(budget.remaining>0){
+        const attempted=attemptsByPeer.get(identity)??new Set();
+        while(budget.remaining>0 && allowance>0){
           const prepared=await this.exclusive(()=>{
             if(budget.remaining<=0)return null;
             const sub=this.active(identity.id,identity.generation);
-            if(!sub || sub.blocked || (sub.readRetryAt>this.now() && !drainable(sub)) || !this.granted(key,epoch))return null;
+            if(!maySend(sub))return null;
             const item=sub.pending.find(p=>!p.dead && p.nextAttempt<=this.now() && !attempted.has(p.event.eventId));
             if(!item)return null;budget.remaining--;
             return{eventId:item.event.eventId,body:JSON.stringify(item.event)};
           });if(!prepared)break;
           const sub=this.active(identity.id,identity.generation);
-          if(!sub || sub.blocked || (sub.readRetryAt>this.now() && !drainable(sub)) || !this.granted(key,epoch))break;
+          if(!maySend(sub))break;
           const revision=sub.configRevision;attempted.add(prepared.eventId);
           // A publisher can interlock the lease after a delivery was selected.
           try{this.store.lease?.assertHeld();}catch{this.failStorage();}
@@ -669,6 +758,10 @@ export class EventEngine {
             this.persist();
             if(response.ok)this.history.acknowledged(current);
           });
+          if(pressure){
+            // Spend the same shared budget one attempt per eligible peer per round.
+            allowance--;attemptsByPeer.set(identity,attempted);order.push(identity);break;
+          }
         }
       }
     }
