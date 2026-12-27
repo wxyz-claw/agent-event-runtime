@@ -223,9 +223,15 @@ export class EventEngine {
     this.persist();
   }
   pause(){this.paused=true;this.sessionController.abort(new EventError(-32015,'source_cancelled'));}
-  exclusive(operation){
+  exclusive(operation){return this.#exclusive(operation);}
+  #exclusive(operation, idlePlan){
     const work=this.queue.then(async()=>{
-      this.checkSession();const before=structuredClone(this.store.state);
+      this.checkSession();
+      // Only an ordinary tick's empty scope has no operation to roll back.
+      // Check membership inside this queue, after any queued enrollment.
+      if(idlePlan && !this.scansQuiesced && !this.store.state.subscriptions.some(s=>s.source===idlePlan.source && s.scope===idlePlan.scope))
+        return await (this.deferScans()?{enrollmentPending:true}:null);
+      const before=structuredClone(this.store.state);
       try{return await operation();}catch(error){if(!this.storageFault)this.store.state=before;throw error;}
     });this.queue=work.catch(()=>{});return work;
   }
@@ -525,7 +531,7 @@ export class EventEngine {
       const scope=candidates.sort((a,b)=>Number(retryReady(b))-Number(retryReady(a)) || dueAt(a)-dueAt(b))[0];
       if(scope===undefined)break;attempts.set(scope,attempts.get(scope)+1);
       const key=group(source.id,scope);
-      const plan=await this.exclusive(()=>{
+      const plan=await this.#exclusive(()=>{
         if(manual){retryTarget(this,manual.request);manual.recordIntent();}
         if(this.deferScans() || wake && this.scansQuiesced)return{enrollmentPending:true};
         const eligible=this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope && s.expires>this.now() && !s.blocked);
@@ -546,7 +552,7 @@ export class EventEngine {
             ...(recovery?{coverageRecovery:{start:recovery.start,reason:recovery.reason}}:{}),
             ...(s.observationHistory?{observationHistory:structuredClone(s.observationHistory)}:{}),pendingRecordIds:s.pending.map(p=>p.event.data.record_id)};
         })};
-      });if(plan?.enrollmentPending)return;if(!plan)continue;
+      },sweep && {source:source.id,scope});if(plan?.enrollmentPending)return;if(!plan)continue;
       let snapshot,failedSubscriptions,epoch,grant,pressure,stage='authorization';
       const scanStarted=this.now();
       // Never infer this condition from a diagnostic string. Record and byte
