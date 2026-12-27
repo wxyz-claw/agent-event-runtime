@@ -143,6 +143,7 @@
     "src/service-manager.mjs",
     "src/sources.mjs",
     "src/store.mjs",
+    "src/webhook-journal.mjs",
     "src/webhook-source.mjs",
     "test/adapter.test.mjs",
     "test/configuration.test.mjs",
@@ -161,6 +162,7 @@
     "test/source-preview.test.mjs",
     "test/sources.test.mjs",
     "test/static.test.mjs",
+    "test/webhook-journal.test.mjs",
     "test/webhook-source.test.mjs"
   ],
   "scripts": {

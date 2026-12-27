@@ -75,8 +75,20 @@ function validBound(n, min, max) {
 const STORE_OPTIONS = new Set(['maxSubscriptions','maxEventsPerSubscription','maxAttempts','leaseMs',
   'baseDelayMs','maxDelayMs','retryJitterMs']);
 
+// Internal constructor for the fixed, sole-writer journal. Ordinary v5
+// processes must never open a protected journal through legacy APIs.
+const journal = Symbol();
+const JOURNAL_ID = 0x41574a31;
+export function markJournal(store) {
+  store.db.exec(`PRAGMA application_id=${JOURNAL_ID}; PRAGMA user_version=1`);
+}
+export function journalStore(path, capacity, enroll, admit) {
+  return new SubscriptionStore(path,{maxEventsPerSubscription:capacity + 1},{journal,enroll,admit});
+}
+
 export class SubscriptionStore {
-  constructor(path, options = {}) {
+  #admit;
+  constructor(path, options = {}, mode) {
     if (unknownOptions(options,STORE_OPTIONS)) throw Error('invalid_request');
     const {maxSubscriptions = 512, maxEventsPerSubscription = 1024, maxAttempts = 6,
       leaseMs = 10000, baseDelayMs = 250, maxDelayMs = 60000, retryJitterMs = 0} = options;
@@ -89,9 +101,19 @@ export class SubscriptionStore {
     this.db = new DatabaseSync(path);
     try {
       this.db.exec('PRAGMA busy_timeout=2000');
+      if (mode?.journal === journal) {
+        this.#admit = mode.admit;
+        this.db.exec('PRAGMA locking_mode=EXCLUSIVE');
+      }
       this.transaction(() => {
         const {application_id} = this.one('PRAGMA application_id');
         const {user_version} = this.one('PRAGMA user_version');
+        if (this.#admit) {
+          const valid = mode.enroll ? application_id === APP_ID && user_version === 5
+            : application_id === JOURNAL_ID && user_version === 1;
+          if (!valid) throw Error('store_error');
+          return;
+        }
         if (application_id === APP_ID && user_version === 5) return;
         if (application_id === APP_ID && user_version === 4) {
           this.upgradeRetention();
@@ -424,7 +446,7 @@ export class SubscriptionStore {
     if (!isAuthoritativeObservation(obs) || !Object.hasOwn(obs,'value')) throw Error('invalid_observation');
     const key = digest(obs.source_event_id);
     const hash = digest(obs.value);
-    return this.transaction(() => {
+    const append = () => {
       const now = clock();
       const row = this.one("SELECT * FROM watches WHERE watch_id=? AND source_id=? AND mode='emitted'",
         subscriptionId,sourceId);
@@ -439,7 +461,8 @@ export class SubscriptionStore {
       this.#record(row,null,obs,now,false);
       if (this.#receipt(subscriptionId,key)?.payload_digest !== hash) throw Error('store_error');
       return 'accepted';
-    });
+    };
+    return this.#admit ? this.#admit(append) : this.transaction(append);
   }
 
   #record(row, token, obs, now, scheduled) {
