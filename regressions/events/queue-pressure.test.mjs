@@ -237,3 +237,33 @@ test('a concurrent same-principal enrollment defers the stale read without a fai
  assert.equal(h.seen.length,1);
  assert.equal(h.disk()[0].checkpoint.page,1);
 });
+
+test('tied retry scopes beyond the shared budget make progress after restart',async t=>{
+ const scopes=Array.from({length:21},(_,i)=>'peer'+i);
+ const principal=scope=>canonicalDigest(['sample-v1','synthetic',scope,'account-a']);
+ let rows=[],page=0;
+ const source={...syntheticSource({startedAt:0}),scopes,
+  authorize:async scope=>({pendingBinding:principal(scope)}),
+  pendingBinding:(scope,cp)=>cp.scope===scope?cp.binding:null,
+  async snapshot(scope,{subscriptions:[sub]}){
+   return{complete:true,bySubscription:{[sub.id]:rows},
+    checkpoints:{[sub.id]:{contract:this.contract,scope,binding:principal(scope),page}}};
+  }};
+ const h=setup(t,{sources:[source]});
+ for(const scope of scopes)await h.engine.subscribe(h.params('created',scope));
+ await h.engine.tick();
+ page=1;rows=Array.from({length:3},(_,i)=>record('old-'+i,i));
+ h.engine.deliveryBudget.remaining=0;
+ for(const scope of scopes)assert.deepEqual(await h.engine.wakeSource(source.id,scope),{outcome:'committed'});
+ const prior=new Set(h.store.state.subscriptions.flatMap(s=>s.pending.map(p=>p.event.eventId)));
+ assert.equal(prior.size,63);
+ page=2;rows=Array.from({length:980},(_,i)=>record('new-'+i,i));
+ h.advance(60000);await h.engine.tick();
+ assert.equal(h.deliveries.length,20);
+ assert.equal(new Set(h.deliveries.map(p=>p.event.data.scope_id)).size,20);
+ h.restart();h.advance(60000);await h.engine.tick();
+ assert.equal(h.deliveries.length,40);
+ assert.ok(h.deliveries.every(p=>prior.delete(p.event.eventId)));
+ assert.equal(new Set(h.deliveries.map(p=>p.event.data.scope_id)).size,21);
+ assert.ok(h.store.state.subscriptions.every(s=>s.checkpoint.page===1 && s.pending.length<3));
+});

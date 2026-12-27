@@ -29,6 +29,28 @@ function bindingOf(read){
     if(value && typeof value.then==='function')Promise.resolve(value).catch(()=>{});
   }catch{}
 }
+// Give each budget-sized block the first turn, then alternate its two
+// halves. When other jobs spend part of the budget, a fixed stride could
+// otherwise keep the very same tail behind the cutoff on every sweep.
+function pressureStart(size,limit,round){
+  const width=Math.min(limit,size),blocks=Math.ceil(size/width);
+  const offset=Math.floor(round/blocks)%width;
+  return ((round%blocks)*width + Math.floor(offset/2) + (offset%2)*Math.ceil(width/2))%size;
+}
+// This order only breaks ties in the normal ready/deadline sort. A persisted
+// failure can schedule a turn, never authorize an attempt. Rotate just the
+// active competitors so sparse scope lists cannot swallow a whole round.
+function pressureOrder(source,subscriptions,now){
+  const waiting=subscriptions.filter(s=>s.source===source.id && !s.blocked && s.expires>now &&
+    s.failures>0 && s.readRetryAt<=now && s.lastFailure?.stage==='checkpoint' &&
+    s.lastFailure.reason==='state_budget_exhausted' && s.pending.some(p=>!p.dead && p.nextAttempt<=now));
+  const peers=new Set(waiting.map(s=>s.scope));
+  if(peers.size<2)return source.scopes;
+  const ring=source.scopes.filter(scope=>peers.has(scope));
+  const round=Math.max(...waiting.map(s=>s.failures));
+  let turn=pressureStart(ring.length,LIMITS.deliveries,round);
+  return source.scopes.map(scope=>peers.has(scope)?ring[turn++%ring.length]:scope);
+}
 function observationCounts(source,subscriptions){
  if(!source.observationCounts)return{};
  const result={};
@@ -521,13 +543,15 @@ export class EventEngine {
     const drainable=sub=>source.independentSubscriptions && sub?.lastFailure?.stage==='snapshot' &&
       sub.lastFailure.code===-32015 && source.allowPendingRetry?.(sub.lastFailure.reason)===true;
     const dueAt=scope=>Math.min(...this.store.state.subscriptions.filter(s=>s.source===source.id && s.scope===scope && !s.blocked && s.expires>this.now()).map(s=>s.failures>0?(s.readRetryAt??0):Math.max(s.nextPoll,s.readRetryAt??0)));
-    const attempts=new Map(source.scopes.map(scope=>[scope,0]));
+    const scopes=sweep && source.scopes.length>1 && this.#boundSources.has(source.id)
+      ?pressureOrder(source,this.store.state.subscriptions,this.now()):source.scopes;
+    const attempts=new Map(scopes.map(scope=>[scope,0]));
     const retryReady=scope=>this.store.state.subscriptions.some(s=>s.source===source.id && s.scope===scope && !s.blocked && s.expires>this.now() && s.failures>0 && s.readRetryAt<=this.now());
     // A transient failure can become retry-eligible while another scope scans.
     // Revisit it once within this sweep, preserving the site's serial reader.
     let manualResult;
     for(let visit=0;visit<(manual||deadlineRetry||wake?1:source.scopes.length*2);visit++){
-      const candidates=wake?[wake.scope]:manual?[manual.request.scope]:source.scopes.filter(scope=>attempts.get(scope)===0 || attempts.get(scope)===1 && retryReady(scope));
+      const candidates=wake?[wake.scope]:manual?[manual.request.scope]:scopes.filter(scope=>attempts.get(scope)===0 || attempts.get(scope)===1 && retryReady(scope));
       const scope=candidates.sort((a,b)=>Number(retryReady(b))-Number(retryReady(a)) || dueAt(a)-dueAt(b))[0];
       if(scope===undefined)break;attempts.set(scope,attempts.get(scope)+1);
       const key=group(source.id,scope);
@@ -712,7 +736,7 @@ export class EventEngine {
         const others=this.store.state.subscriptions.filter(s=>(s.source!==source.id || s.scope!==scope) &&
           !s.blocked && s.expires>this.now() && s.pending.some(p=>!p.dead && p.nextAttempt<=this.now()));
         allowance=Math.max(1,Math.floor(LIMITS.deliveries*order.length/(order.length+others.length)));
-        order.push(...order.splice(0,(round*allowance)%order.length));
+        order.push(...order.splice(0,pressureStart(order.length,allowance,round)));
       }
       const maySend=sub=>sub && !sub.blocked && this.granted(key,epoch) &&
         (!this.#boundSources.has(source.id) || !this.scansQuiesced && bound(sub.checkpoint)) &&

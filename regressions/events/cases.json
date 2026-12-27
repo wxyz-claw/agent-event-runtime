@@ -247,7 +247,8 @@
     "capacity rollback preserves independent failure evidence and deferral",
     "pending overflow rolls back the whole observation and drains only durable work fairly",
     "persistent 503s keep backoff and stop at the dead letter until exact redrive",
-    "quiescence and a smaller page after an account switch cannot unlock held events"
+    "quiescence and a smaller page after an account switch cannot unlock held events",
+    "tied retry scopes beyond the shared budget make progress after restart"
   ],
   "regressions/events/read-retry-wake.test.mjs": [
     "a new callback shares one retry snapshot and establishes a baseline without replay",
