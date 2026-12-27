@@ -2,6 +2,75 @@
 
 Register an adapter under a source ID in the operator's registry. Clients create subscriptions against that ID. Every adapter returns the v1 observation described in the [subscription contract](contract.md).
 
+## Signed incoming webhooks
+
+Use `createWebhookSource` from `agent-event-runtime/sources` or the package root when a trusted sender can sign the protocol below. One endpoint feeds one existing `subscribe_events` subscription. The server starts unbound and accepts IPv4 loopback traffic only. Importing the package, installing the service or creating a subscription never opens this endpoint.
+
+Register a dedicated source ID with a null reader in both the MCP and worker source maps. Use a file-backed `SubscriptionStore` shared with the worker. Keep the same source registration across workers and restarts. The host owns the subscriber and endpoint selection. An operator can create the subscription through MCP or use the equivalent runtime method below.
+
+```js
+import { createWebhookSource } from 'agent-event-runtime/sources';
+
+// The operator supplies runtime, inboundKey (an independent random Buffer)
+// and port. The source map contains ['builds', null].
+const {subscription_id} = await runtime.create('emitted', {
+  source_id: 'builds', consumer_id: 'worker', request_id: 'build-feed-v1',
+});
+const server = createWebhookSource({
+  runtime, sourceId: 'builds', subscriptionId: subscription_id,
+  keyId: 'build-key-v1', key: inboundKey, requestsPerMinute: 60,
+});
+server.listen(port, '127.0.0.1');
+```
+
+A [worker adapter](adapters.md) can own this server for the lifetime of `runWorker`. Fail startup on a bind error and close the server before closing the store. Provision the exact subscription ID out of band. Verify it on restart and stop on an unexpected replacement. Never automatically bind a new subscription to a previous sender. Use an independent 32–256 byte key. To rotate, coordinate a stop and restart with a new key ID and key, then sign outstanding attempts again with their original event IDs and bytes. Keep the original store.
+
+### Sender contract
+
+Send `POST /events` with an explicit Content-Length of 1–65,536 bytes and one of each header below. Use the exact opaque bytes on every retry. The receiver does not decompress, parse JSON or interpret any payload field. Chunked transfer, content encoding and Expect negotiation are unsupported.
+
+| Header | Meaning |
+| --- | --- |
+| `x-event-key-id` | Configured key ID |
+| `x-event-id` | Stable occurrence ID, identical across delivery attempts |
+| `x-event-timestamp` | Canonical decimal Unix milliseconds for this attempt |
+| `x-event-signature` | Lowercase hexadecimal HMAC-SHA256 |
+
+Key and event IDs start with an ASCII letter or digit and contain 1–128 ASCII letters, digits, dots, underscores, colons or hyphens. Use a unique occurrence ID even when two legitimate payloads have identical content. Compute the signature with the following bytes.
+
+```js
+import { createHmac } from 'node:crypto';
+
+const timestamp = String(Date.now());
+const prefix = ['agent-event-source-v1', sourceId, subscriptionId,
+  keyId, eventId, timestamp, ''].join('\n');
+const signature = createHmac('sha256', inboundKey)
+  .update(prefix, 'utf8').update(rawBody).digest('hex');
+```
+
+The configured source and subscription are part of the signature. Attempts must be within five minutes of the receiver clock, both on arrival and when the database writer is available. Each server allows 60 attempts per rolling minute by default (1–600 configurable), including rejected signatures. The local rate counter resets on restart. Each server permits 16 concurrent connections, one request per socket, 4 KiB of headers and a five-second request budget. Apply independent limits to any upstream transport.
+
+| HTTP outcome | Sender action |
+| --- | --- |
+| 202 | The occurrence, event and pending or held delivery committed together. |
+| 200 | This exact ID and payload were already committed. Stop retrying. |
+| 409 | The same ID has different bytes. Reconcile the conflict at the source. |
+| 410 | The subscription ended, expired or disappeared. Check the binding. |
+| 429, 503 or missing response | Retry with bounded backoff, the same event ID and body, and a fresh timestamp and signature. Keep unconfirmed deliveries durably at the sender. |
+| Other 4xx | Correct the request, clock or signing configuration before retrying. |
+
+A held outbound delivery can still be queued. A paused subscription, busy collector or full retained-event queue defers new input. Resume collection or settle and prune deliveries to make room. Signed retries match existing occurrence receipts even after event-history pruning. A finished subscription loses its receipts when it is pruned. The subscription UUID in the signature fences replacement subscriptions. Monitor disk use because active subscriptions retain a digest pair per unique occurrence for their lifetime.
+
+A successful reply proves local acceptance only. The worker uses the existing [signed outbound webhook and inbox](contract.md#webhook-and-inbox) to deliver the event. Consumers receive the occurrence ID digest and `evidence.observation` with the raw SHA-256 digest, length and `history_complete: false`. The event omits the raw body and original occurrence ID. Arrange an independent authorized lookup if a consumer needs the original content.
+
+### Connecting existing services
+
+This protocol applies to senders that control their request signatures. For a service with its own signature scheme, first verify its documented signature over the original bytes, tenant and event scope, freshness, stable occurrence ID and retry guarantees in a trusted bridge. Only then sign this local envelope. A bridge must either wait for durable acceptance or durably queue the delivery itself before confirming to the provider. Never forward unsigned input automatically. No public endpoint, provider credentials or provider-specific verification are supplied.
+
+This adapter uses the SQLite subscription API. The separate `agent-event-runtime/events-mcp` host needs a repeatable source with its own durable cursor. A wake signal alone cannot establish an individual webhook receipt.
+
+Run `node --test test/webhook-source.test.mjs` to exercise the MCP call, synthetic loopback sender, SQLite restart and signed outbound inbox without an external service.
+
 ## Generated fixture
 
 `syntheticSource(frames)` returns one frame per committed collection attempt. After the final frame, it repeats that frame. Reopening a subscription resumes from its durable `checkpoint.reads`. This allows a fixture to recover from a failed read while the runtime preserves its last reliable snapshot.

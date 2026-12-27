@@ -48,6 +48,8 @@ Collection can be scheduled or driven by a trusted in-process upstream source. I
 
 The `create_subscription` tool takes a versioned configuration. Preview its predicate against a sample or the subscription’s committed evidence, pause or resume collection, edit the configuration, or request a durable manual check. A per-subscription delivery hold keeps committed events in their original order. [Subscription controls](docs/controls.md)
 
+For an existing push subscription, a host can opt into a [signed incoming webhook](docs/sources.md#signed-incoming-webhooks). Its loopback receiver verifies the exact request bytes and confirms an occurrence after the SQLite commit. Incoming signing keys are independent of outbound delivery keys.
+
 ## Integrate
 
 Import `SubscriptionStore`, `SubscriptionRuntime` and `Inbox` from `agent-event-runtime`. The `agent-event-runtime/sdk` entry point supplies the contract validators, canonical digest, JSON comparison and TypeScript declarations. The source registry accepts operator-configured adapters. The changedetection.io bridge reads retained snapshots through its documented v1 API. [Source interfaces and limits](docs/sources.md)
