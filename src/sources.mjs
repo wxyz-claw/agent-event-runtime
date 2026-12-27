@@ -7,7 +7,6 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { normalizeObservation } from './sdk.mjs';
 
 export { createWebhookSource } from './webhook-source.mjs';
-export { openWebhookJournal, webhookJournalGenesis } from './webhook-journal.mjs';
 
 const VALUE_BYTES = 65_536;
 const META_BYTES = 131_072;
