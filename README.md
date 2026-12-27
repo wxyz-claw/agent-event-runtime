@@ -48,7 +48,7 @@ Collection can be scheduled or driven by a trusted in-process upstream source. I
 
 The `create_subscription` tool takes a versioned configuration. Preview its predicate against a sample or the subscription’s committed evidence, pause or resume collection, edit the configuration, or request a durable manual check. A per-subscription delivery hold keeps committed events in their original order. [Subscription controls](docs/controls.md)
 
-For an existing push subscription, a host can opt into a [signed incoming webhook](docs/sources.md#signed-incoming-webhooks). Its loopback receiver verifies the exact request bytes and confirms an occurrence after the SQLite commit. Incoming signing keys are independent of outbound delivery keys.
+For an existing push subscription, a host can opt into a [signed incoming webhook](docs/sources.md#signed-incoming-webhooks). Its loopback receiver verifies the exact request bytes and confirms an occurrence after the SQLite commit. Incoming signing keys are independent of outbound delivery keys. Hosts with independent progress evidence can use a [fixed, rollback-checked journal](docs/sources.md#fixed-journal-for-an-independently-checkpointed-consumer) for a separate consumer.
 
 ## Integrate
 

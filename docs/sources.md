@@ -71,6 +71,56 @@ This adapter uses the SQLite subscription API. The separate `agent-event-runtime
 
 Run `node --test test/webhook-source.test.mjs` to exercise the MCP call, synthetic loopback sender, SQLite restart and signed outbound inbox without an external service.
 
+### Fixed journal for an independently checkpointed consumer
+
+A host that projects occurrences into a separate consumer can opt in to
+`openWebhookJournal`. It starts no listener until the host calls `listen()`.
+It supports one fixed, bounded subscription. A consumer needs the exact
+accepted input history even when its own cursor has not moved.
+
+Use this mode only if the host has both of the following.
+
+* An independent, durable and rollback-resistant latest record with atomic compare-and-set under an exclusive owner lease. Restoring a database and its latest reference from the same backup cannot detect a lost suffix.
+* Fresh authority for that exact owner, principal, recipient and generation, plus the current digest of the independently protected consumer checkpoint and ACK state. Never substitute a configured principal name or the value read from the latest record for a live check.
+
+**Enrollment.** Use one dedicated file-backed v5 store in an owner-only directory. Create one `emitted` subscription with `createConfigured`, a null source, no deadline and `delivery: {enabled:false}`. Keep revision 1. Close the store and stop all other writers. Only an empty, unscheduled, active subscription can enroll. Do not migrate an existing source history.
+
+```js
+import { openWebhookJournal, webhookJournalGenesis } from 'agent-event-runtime';
+
+const fixed = {sourceId, consumerId, subscriptionId, capacity, keyId, key, binding};
+// Provision exactly once under the independent owner's enrollment protocol.
+const initial = {
+  binding, fence, consumer, revision: 0,
+  head: webhookJournalGenesis(fixed), pending: null,
+};
+// Only after provisioning. On a normal restart omit enroll and never reseed.
+const journal = openWebhookJournal({
+  path, ...fixed, witness, authorize, enroll: true,
+});
+const port = await journal.listen(); // ephemeral IPv4 loopback, POST /events
+const page = journal.history({after_sequence: committedCursor, limit: 20});
+journal.assertCurrent(page.proof); // recheck immediately before acting
+// The host owns projection, durable receipt reconciliation and progress publication.
+await journal.close();
+```
+
+`path` must be absolute. `capacity` is the number of accepted occurrences (1–9,999), excluding the reserved terminal slot. The fixed head binds capacity, source, subscription, revision, consumer, signing key fingerprint, key ID and `binding`. Use an opaque lowercase SHA-256 digest for `binding` over the independently verified issuer, tenant, scope, principal, key epoch, owner, exact recipient, generation and configuration revision. Verify the same boundaries when authenticating a provider. Neither a shared secret nor this local protocol establishes a provider's subject. The signing format, request limits, `requestsPerMinute` and optional millisecond `now` clock match the ordinary incoming webhook.
+
+**Host interface.** All callbacks must be synchronous, bounded and non-reentrant. They must throw on uncertainty. The package does not supply a witness or a provider login.
+
+* `authorize()` returns exactly `{binding, fence, consumer}` from current independent checks. The latter two are lowercase SHA-256 digests of the live exclusive writer lease and the current sealed consumer state. Fence changes require closing and reopening the journal under the new owner.
+* `witness.read()` returns the latest record shaped like `initial` above. A head contains `{sequence, digest}` over the ordered event prefix. The host must verify the record and its freshness on every read.
+* `witness.compareAndSet(expected, next)` verifies current authority and ownership, compares the entire record including revision, writes the replacement durably and returns exactly `true` on success. The journal rereads the result. Every change advances the revision. A lease handover must retain the exact head and any pending transition. The host must also fence consumer progress updates against this same record, preserve the input head and block projection while an append is pending.
+
+**Recovery.** A fresh append first records its proposed next head as pending while the SQLite write transaction is open. Once SQLite commits, a second compare-and-set publishes the head and clears pending before a 202 response. A 200 duplicate requires the current proof too. If the outcome is uncertain, close and reopen under exclusive authority. With a pending record, recovery checks the entire committed prefix and accepts only that exact prefix or that prefix plus the exact prepared event. No larger suffix, equal-length fork or missing committed input may be adopted. All other disagreements require independent reconciliation. Never derive the expected head from the file being recovered.
+
+Before making an effect, verify the page proof again under the lease. It becomes stale on any change of owner, consumer seal, revision or journal head. A proof check alone does not make an external effect atomic. Persist idempotent receipts and verify current authority through the host's actual commit. Missing consumer evidence requires a hold.
+
+**Limits and rollback.** Full queues return 503 for new IDs. Matching duplicates remain 200 and conflicts 409. This mode has no prune, direct delivery, configuration edit or automatic rollover. Removing a prefix without an independently retained deduplication record and a verified consumer boundary could lose accepted work or reaccept old IDs. Stop at capacity. Keep the complete log and the latest independent record. A version without journal support must leave this source off. Stop the writer and retain current progress across rollback. An earlier compatible release is required to resume. Ordinary v5 stores and the regular webhook keep their existing behavior.
+
+Run `node --test test/webhook-journal.test.mjs` for the isolated loopback, restart and interruption cases. The fixtures model a trusted witness. They do not qualify a particular host's persistence, identity provider or consumer.
+
 ## Generated fixture
 
 `syntheticSource(frames)` returns one frame per committed collection attempt. After the final frame, it repeats that frame. Reopening a subscription resumes from its durable `checkpoint.reads`. This allows a fixture to recover from a failed read while the runtime preserves its last reliable snapshot.
