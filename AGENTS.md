@@ -21,7 +21,10 @@ including when the reviewer finds no problems. Ship each fix through its own PR.
 [GitHub Actions](.github/workflows/post-merge-review.yml) adds
 `post-merge-pending` when a PR merges. After the review is recorded, add
 `post-merge-reviewed` and remove `post-merge-pending`. If a handoff or run is
-interrupted, resume from pending PRs and reuse existing findings and comments.
+interrupted, check merged PRs against the recorded reviews, including PRs
+missing the pending label. Reuse existing findings and comments. If the queue
+fails, verify the exact merge and complete the same handoff and labels
+manually. See [ADR 0002](#adr-0002).
 
 Work within the requested scope. Direct pushes to `main`, force pushes, history
 rewrites, branch deletion and merging another author's PR are outside this policy.
@@ -59,3 +62,24 @@ Restore unrestricted pushes before adding another release branch, allowing a
 non-PR release or relying on pre-PR remote validation. Reassess after the
 first PR and main checks. If a required result goes missing, revert this
 trigger change and keep the release held. Preserve history by supersession.
+
+## ADR 0002
+
+2026-12-27 · CI maintainers · Queue review from a trusted main update
+
+GitHub's [public repository event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+blocked the old label workflow before any job started on eight merges, from
+[PR 13](https://github.com/wxyz-claw/agent-event-runtime/actions/runs/49670067993)
+through [PR 21](https://github.com/wxyz-claw/agent-event-runtime/actions/runs/52137567311).
+Keep that protection. A fork PR token may lack write access. Instead use only
+an ordinary update to main and the existing pull request permission, without
+checking out code or interpreting commit messages.
+
+Each merge updates main separately. The [commit association API](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit)
+matched all 14 previous merges to exactly one PR by repository, base and
+merge SHA. Require that match before labeling. Missing or ambiguous evidence
+needs a manual handoff. Labels track work and never establish review.
+
+Revisit before batch merges, branch changes or changes to event delivery.
+If matching proves unreliable, use the manual procedure above and revert
+the workflow change. Retain this record and link its successor.

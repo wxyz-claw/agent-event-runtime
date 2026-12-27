@@ -1,16 +1,15 @@
 name: Queue post-merge review
 
 on:
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
 
 permissions:
   pull-requests: write
 
 jobs:
   queue:
-    if: github.event.pull_request.merged == true
+    if: github.event.created == false && github.event.deleted == false && github.event.forced == false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -18,9 +17,24 @@ jobs:
       - name: Mark the merged PR for independent review
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
         run: |
-          labels="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels"
+          # Only the exact main revision may identify a PR. Allow brief indexing lag.
+          for delay in 0 2 5; do
+            sleep "$delay"
+            number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --paginate --slurp |
+              jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+                [.[][] | select(.base.repo.full_name == $repo and .base.ref == "main"
+                  and .state == "closed" and .merged_at and .merge_commit_sha == $sha)]
+                | if length > 1 then error("Ambiguous merged PR")
+                  elif length == 1 then .[0].number else empty end')
+            [[ -z "$number" ]] || break
+          done
+          if ! [[ "$number" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::No unique merged PR for $GITHUB_SHA. Check the review handoff manually."
+            exit 1
+          fi
+          labels="repos/$GITHUB_REPOSITORY/issues/$number/labels"
           reviewed=$(gh api "$labels" --method POST --input - \
             --jq 'any(.[]; .name == "post-merge-reviewed")' <<< '{"labels":["post-merge-pending"]}')
           if [[ "$reviewed" == true ]]; then
