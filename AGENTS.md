@@ -83,3 +83,18 @@ needs a manual handoff. Labels track work and never establish review.
 Revisit before batch merges, branch changes or changes to event delivery.
 If matching proves unreliable, use the manual procedure above and revert
 the workflow change. Retain this record and link its successor.
+
+## Guard improvements against regressions
+
+For a material change to behavior, reliability, performance, architecture or
+security, state what must remain true in the existing change record. Link and run
+a test or guard that catches a regression, or add the smallest effective one. When
+feasible, show it failing on the old version or a deliberately regressed fixture,
+then passing on the candidate. For example, load a synthetic older store fixture
+and verify that the upgrade preserves retained identities.
+
+For performance, check results and count work on fixed inputs. Confirm gains with
+a calibrated benchmark or an authorized live metric. Avoid flaky time limits. If
+automation is impractical, record why, the alternative evidence or signal and when
+to revisit it. Keep required checks. Skip duplicate tests and new tests for
+trivial prose or configuration edits.
