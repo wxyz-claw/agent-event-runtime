@@ -25,3 +25,37 @@ interrupted, resume from pending PRs and reuse existing findings and comments.
 
 Work within the requested scope. Direct pushes to `main`, force pushes, history
 rewrites, branch deletion and merging another author's PR are outside this policy.
+
+For automatic CI triggers and rollback criteria, see [ADR 0001](#adr-0001).
+
+## When to record a decision
+
+When deciding a lasting change to the public runtime contract, supported consumers or the order of release and review, write a short ADR beside the affected project guide using the [decision template](#adr-template). Include cross-service contracts, recurring failures that lead to lasting restrictions, and changes to release gates, safeguards or rollback policy. Routine fixes and minor refactors need no ADR.
+
+### ADR template
+
+Record date and owner, original hazard and evidence links, assumptions, scope, alternatives and tradeoffs. Which synthetic consumer and version boundary prove compatibility? Use public evidence only. Link the merged revision in the existing review. State the choice, regression check, rollback and revisit or expiry trigger. If a release stalls, consult the originating ADR and recheck the risk. Link a superseding decision both ways and preserve the original.
+
+## Repository destination
+
+For already authorized branch or PR work, use the public repository `wxyz-claw/agent-event-runtime`. Before pushing, verify the effective push URL and current GitHub visibility. Stop if either cannot be verified or the destination or audience changes. This grants no permission and leaves existing review and publication rules in force.
+
+## ADR 0001
+
+2026-12-27 · CI maintainers · Applies on merge
+
+The original [compatibility workflow](https://github.com/wxyz-claw/agent-event-runtime/commit/1181141) ran on every branch. [Branch](https://github.com/wxyz-claw/agent-event-runtime/actions/runs/52087581019) and [PR](https://github.com/wxyz-claw/agent-event-runtime/actions/runs/52087586787) shared head 98cc6b9 and the PR merge tree equalled the head tree. Keep all supported Node versions. Node 22.13 alone [caught the CLI regression](https://github.com/wxyz-claw/agent-event-runtime/actions/runs/52087286487). Keep the aggregate gate, package and service checks.
+
+Among recent runs, 10 PR heads also had branch push checks spanning
+470 seconds in aggregate. These overlap and include queue time.
+They do not measure billed time or delay. Reusing a branch result for a PR
+could miss an updated base. Instead, keep the integrated PR, main, tag and
+manual triggers. Keep local verification before push and independent
+post-merge review. Before a PR opens, a feature branch has local checks only unless a
+maintainer requests a manual run. Do not release directly from it.
+
+This assumes main is the only release branch and changes go through PRs.
+Restore unrestricted pushes before adding another release branch, allowing a
+non-PR release or relying on pre-PR remote validation. Reassess after the
+first PR and main checks. If a required result goes missing, revert this
+trigger change and keep the release held. Preserve history by supersession.
