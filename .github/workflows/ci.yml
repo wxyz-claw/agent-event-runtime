@@ -1,7 +1,10 @@
 name: Event runtime checks
 
 on:
+  # Keep integrated PR checks, release tags and actual main. See ADR 0001.
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
   workflow_dispatch:
 
