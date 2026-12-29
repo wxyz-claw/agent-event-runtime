@@ -105,6 +105,24 @@ function readText(directory, name, budget) {
   }
 }
 
+// The exact paths still come from the manifest. Restrict their shape independently
+// so adding a generated dataset or a local build output to "files" is insufficient.
+const packagePaths = [
+  /^(?:CHANGELOG|SECURITY|CONTRIBUTING)\.md$/,
+  /^docs\/[a-z][a-z0-9-]*\.md$/,
+  /^(?:bin|examples|scripts|src|test|regressions\/events|src\/events-mcp(?:\/test)?)\/[a-z][a-z0-9.-]*\.mjs$/,
+  /^src\/(?:configuration|sdk)\.d\.mts$/,
+  /^src\/events-mcp\/(?:LICENSE|README\.md|package\.json)$/,
+  /^regressions\/events\/cases\.json$/,
+  /^scripts\/check-changedetection-release\.py$/,
+];
+
+function checkLifecycle(pkg) {
+  const lifecycle = ['preinstall', 'install', 'postinstall', 'prepublish', 'prepublishOnly',
+    'preprepare', 'prepare', 'postprepare', 'prepack', 'postpack', 'publish', 'postpublish'];
+  if (lifecycle.some(name => Object.hasOwn(pkg.scripts ?? {}, name))) fail('package-lifecycle');
+}
+
 function checkManifest(pkg, inventory, scope) {
   if (!pkg || typeof pkg.name !== 'string' || !pkg.name || typeof pkg.version !== 'string' || !pkg.version ||
       pkg.license !== 'MIT' || pkg.private !== true || pkg.type !== 'module' ||
@@ -118,7 +136,7 @@ function checkManifest(pkg, inventory, scope) {
   const allowed = new Set(['package.json', 'README.md', 'LICENSE']);
   for (const path of pkg.files) {
     checkName(path);
-    if (/[!*?\[\]{}]/.test(path) || allowed.has(path)) fail('manifest-files');
+    if (!packagePaths.some(pattern => pattern.test(path)) || allowed.has(path)) fail('manifest-files');
     allowed.add(path);
   }
   if ([...allowed].some(path => !inventory.has(path))) fail('missing-package-file');
@@ -156,7 +174,11 @@ export function checkStatic(path = root, mode = 'auto') {
       checkName(name);
       const text = readText(directory, name, budget);
       for (const [rule, pattern] of contentRules) if (pattern.test(name) || pattern.test(text)) fail(rule);
-      if (name === 'package.json') manifest = JSON.parse(text);
+      if (name === 'package.json' || name === 'src/events-mcp/package.json') {
+        const pkg = JSON.parse(text);
+        checkLifecycle(pkg);
+        if (name === 'package.json') manifest = pkg;
+      }
       if (name === 'package-lock.json') lock = JSON.parse(text);
       if (/\.[cm]?js$/.test(name)) {
         const type = name.endsWith('.cjs') ? 'commonjs' : 'module';

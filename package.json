@@ -1,6 +1,6 @@
 {
   "name": "agent-event-runtime",
-  "version": "0.2.0",
+  "version": "0.2.1-rc.1",
   "description": "Persistent subscriptions and signed webhook delivery for local agents",
   "license": "MIT",
   "private": true,
@@ -28,19 +28,25 @@
     "./events-mcp": "./src/events-mcp/index.mjs"
   },
   "files": [
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
     "bin/service.mjs",
     "bin/subscription-service.mjs",
     "bin/subscription.mjs",
     "bin/watch.mjs",
     "docs/adapters.md",
+    "docs/compatibility.md",
     "docs/contract.md",
     "docs/controls.md",
     "docs/deployment.md",
     "docs/events-regressions.md",
+    "docs/release.md",
     "docs/setup.md",
     "docs/sources.md",
     "docs/work-ledger.md",
     "examples/demo.mjs",
+    "examples/recovery.mjs",
     "regressions/events/acceptance.test.mjs",
     "regressions/events/authorization-recovery.test.mjs",
     "regressions/events/baseline-provenance.test.mjs",
@@ -146,6 +152,7 @@
     "src/webhook-journal.mjs",
     "src/webhook-source.mjs",
     "test/adapter.test.mjs",
+    "test/compatibility.test.mjs",
     "test/configuration.test.mjs",
     "test/control-cli.test.mjs",
     "test/control-storage.test.mjs",
@@ -154,6 +161,7 @@
     "test/health.test.mjs",
     "test/lifecycle.test.mjs",
     "test/mcp.test.mjs",
+    "test/recovery-demo.test.mjs",
     "test/retention.test.mjs",
     "test/runtime.test.mjs",
     "test/sdk.test.mjs",
@@ -178,6 +186,7 @@
     "lint": "npm run check:static && node scripts/check-events-package.mjs --lint",
     "check:events-package": "node scripts/check-events-package.mjs",
     "test:events": "node --test --test-concurrency=2 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/events-reporter.mjs --test-reporter-destination=stderr src/events-mcp/test/*.test.mjs regressions/events/*.test.mjs",
-    "test:upgrade": "node --test scripts/check-events-upgrade.mjs"
+    "test:upgrade": "node --test scripts/check-events-upgrade.mjs",
+    "demo:recovery": "node examples/recovery.mjs"
   }
 }

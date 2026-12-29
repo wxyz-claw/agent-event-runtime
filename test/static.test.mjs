@@ -119,3 +119,29 @@ test('quality gate requires the success result of every named prerequisite', () 
     assert.equal(cli.status, status);
   }
 });
+
+test('an offline install must never depend on lifecycle hooks or unreviewed package data', t => {
+  const dir = workspace(t);
+  const pkg = fixture(dir);
+  const set = fields => writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...pkg, ...fields }));
+  for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'postpack']) {
+    set({scripts: { [hook]: 'node src/demo.mjs' }});
+    assert.throws(() => checkStatic(dir), /package-lifecycle/);
+  }
+  for (const file of ['src/history.json', 'docs/session.log', 'examples/record.csv', 'src/replay.txt']) {
+    mkdirSync(join(dir, file.split('/')[0]), { recursive: true });
+    writeFileSync(join(dir, file), 'synthetic');
+    set({files: [...pkg.files, file]});
+    assert.throws(() => checkStatic(dir), /manifest-files/);
+  }
+});
+
+test('the nested package cannot add an install hook to an otherwise valid payload', t => {
+  const dir = workspace(t);
+  const pkg = fixture(dir);
+  const nested = 'src/events-mcp/package.json';
+  mkdirSync(join(dir, 'src/events-mcp'));
+  writeFileSync(join(dir, nested), JSON.stringify({ scripts: {postinstall: 'node demo.mjs'} }));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...pkg, files: [...pkg.files, nested] }));
+  assert.throws(() => checkStatic(dir), /package-lifecycle/);
+});

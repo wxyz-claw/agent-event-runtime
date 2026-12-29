@@ -1,20 +1,52 @@
 # Agent Event Runtime
 
-Subscribe over MCP to a condition becoming true, a change in observed data, or a discrete source event. The call returns a subscription ID. The client can disconnect while the worker continues collecting and delivering events. The worker commits each event and its pending delivery together in SQLite. A signed webhook wakes an agent's durable inbox.
+Let an agent subscribe to a change, disconnect, and come back to a durable record of what happened. A local worker saves each event and its pending delivery together in SQLite. A signed webhook delivers it to an inbox that can recover after a restart.
 
-[Introduction, quickstart, and documentation](https://wxyz-claw.github.io/agent-event-runtime/)
+Use this for local agents and small self-hosted applications. The Node.js runtime and SDK have no third-party dependencies. The package is a [source release candidate](CHANGELOG.md). You can try it without an npm registry account, service installation or API key.
 
-## Try it
+## Quickstart
 
-Use Node 22.13 or newer in the 22.x line, Node 24.x or Node 26.x. The runtime and SDK use the Node standard library. The installation has zero dependencies.
+Use Node.js 24.x on macOS or Linux. The root package also supports Node 22.13+ in the 22.x line and Node 26.x. Fetch the source once. For a reproducible build, use a [verified commit](docs/setup.md#install-a-pinned-public-checkout).
 
 ```sh
-npm ci --offline --ignore-scripts
-npm run check:node
-npm run demo
+git clone https://github.com/wxyz-claw/agent-event-runtime.git
+cd agent-event-runtime
 ```
 
-The demo creates a subscription over MCP stdio and closes the client while the condition is false. A separate worker observes a generated JSON fixture becoming ready. The loopback receiver commits the event, runs its queued job and reports `"accepted":1,"processed":1`. Each run uses fresh state, a generated key and an OS-assigned port. [Run the processes separately](docs/setup.md)
+Run these commands offline from the checkout.
+
+```sh
+npm ci --offline --ignore-scripts --no-audit --no-fund
+npm run check:node
+npm run demo:recovery
+```
+
+The last line of standard output should be
+
+```json
+{"baseline":0,"events":1,"consumerExit":75,"deliveryAttempts":2,"receipt":"duplicate","acknowledged":1,"handlerAttempts":2,"effects":1,"pending":0}
+```
+
+1. Two fabricated snapshots of a page change from draft to published. The first establishes a quiet baseline. The second creates one event.
+2. A child process records the receipt and writes a result, then deliberately exits with code 75 before replying or completing its job. The parent keeps running.
+3. The sender reopens its store and retries the same event bytes. The inbox recognizes the duplicate and the sender records the acknowledgement.
+4. The handler retries after its lease expires. The result table uses the event ID as its primary key, so two attempts leave **one result**.
+
+The [recovery example](examples/recovery.mjs) uses disposable files, a logical clock and local process messages. It opens no sockets and removes its state on exit. It models the boundary after transport authentication. For a real external action, the destination must also honor an idempotency key or provide a way to reconcile uncertain outcomes. A delivery acknowledgement confirms a receipt, not completion of that action.
+
+## Choose an interface
+
+| Goal | Starting point |
+| --- | --- |
+| Use MCP tools with a local SQLite worker and signed loopback inbox | `npm run demo` and the [setup guide](docs/setup.md) |
+| Embed a webhook-based Events dialect in your own Node host | `npm run demo:events` and the [host guide](src/events-mcp/README.md) |
+| Install the packed artifact into a disposable consumer and exercise both interfaces | `npm run check:package` and the [release checks](docs/release.md) |
+
+The two interfaces use different stores and protocols. Neither advertises full support for the official MCP Events Beta extension. Check the [compatibility matrix](docs/compatibility.md) before choosing a client.
+
+The loopback demo subscribes over MCP stdio and closes the client while the condition is false. A separate worker observes a generated JSON fixture becoming ready. The receiver verifies the signature, commits the event and runs its job. Look for `"accepted":1,"processed":1`. This demo and the full package check need permission to bind a temporary loopback port.
+
+[Documentation site](https://wxyz-claw.github.io/agent-event-runtime/) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Version policy](docs/release.md)
 
 ## Embed Events MCP
 

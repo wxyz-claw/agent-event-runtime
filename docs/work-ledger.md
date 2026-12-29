@@ -17,10 +17,11 @@
 ```sh
 npm ci --offline --ignore-scripts
 npm run verify
+npm run demo:recovery
 npm run demo
 ```
 
-`verify` runs syntax and privacy checks, probes native SQLite, runs the suite and installs the actual package tarball into a fresh local consumer. The package check exercises the installed executable, SDK exports and detached push demo. The CI workflow defines Linux jobs for Node 22.13.0, 24.x and 26.x and a tracked-file static check. Its `quality-gate` job checks each of the four named results for explicit success. The static checker scans tracked files or a source export, and verifies the installed package separately. Node 22.13.0 enables the built-in SQLite module without a command-line flag and can emit an experimental warning on stderr. [Node SQLite documentation](https://nodejs.org/api/sqlite.html)
+`verify` runs syntax and privacy checks, probes native SQLite, runs the suite and installs the actual package tarball into a fresh local consumer. The package check compares the installed bytes with the source files and exercises the installed executable, SDK exports, [recovery example](../examples/recovery.mjs) and detached push demo. The CI workflow defines Linux jobs for Node 22.13.0, 24.x and 26.x and a tracked-file static check. Its `quality-gate` job checks each of the four named results for explicit success. The static checker scans tracked files or a source export, and verifies the installed package separately. Node 22.13.0 enables the built-in SQLite module without a command-line flag and can emit an experimental warning on stderr. [Node SQLite documentation](https://nodejs.org/api/sqlite.html)
 
 Local verification on macOS ARM64 covered Node 22.13.0, 24.18.0 and 26.0.0. The optional upstream handler check uses a disposable Python environment and generated local subscription history. Its dependencies are outside the Node runtime and package installation.
 
@@ -38,5 +39,5 @@ Local verification on macOS ARM64 covered Node 22.13.0, 24.18.0 and 26.0.0. The 
 - Named-host coverage for the added lifecycle tools, authenticated model turns, automatic host wake and optional resource/subscription notifications remain unverified. Current delivery uses the configured webhook receiver.
 - Multi-host transport, key provisioning across hosts, downstream external effects and operator-driven dead-letter reconciliation require separate deployment designs. The delivered transport is local HTTP with HMAC.
 - Retention prunes settled sender history, finished subscriptions and completed receipts, and keeps the hard limits as backpressure for undelivered work. See [dead letters and retention](contract.md#dead-letters-and-retention) and `test/retention.test.mjs`. Cross-subscription ordering and global replay are outside the v1 contract.
-- The aggregate workflow requires its first hosted run on the lifecycle revision. Its result checker has local tests covering successful, missing, skipped, canceled and failed jobs.
+- Check each candidate against its own hosted results. The [baseline gate](https://github.com/wxyz-claw/agent-event-runtime/actions/runs/52434386910) passed for 231f046b. Its result checker has local tests covering successful, missing, skipped, canceled and failed jobs.
 - Redrive keeps its deduplication guarantee without a shared replay horizon: the receiver never prunes the newest receipt of a subscription, and the sender cannot advance past an unaccepted event. A sender-side skip is not offered, because the receiver would wait for the skipped sequence.

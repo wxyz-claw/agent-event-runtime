@@ -5,11 +5,14 @@ For a persistent installation, follow the [supervised deployment guide](deployme
 The package uses the Node.js standard library, including `node:sqlite`. From the repository root, run the end-to-end demo with a supported Node binary on your PATH.
 
 ```sh
-npm ci --offline --ignore-scripts
+npm ci --offline --ignore-scripts --no-audit --no-fund
+npm run demo:recovery
 npm run demo
 ```
 
-The demo creates a fresh temporary directory, starts the loopback receiver and calls `subscribe_ready` on a generated JSON fixture over MCP stdio. It closes the MCP connection and exits that server process. A headless worker reopens the subscription database, observes the updated fixture and signs the pending event. The receiver commits the inbox item and a queued job. Its separate worker completes a local no-op handler. The demo reopens both databases, checks one accepted delivery and one job in `done` state, prints their IDs and counts, and removes its temporary directory.
+The [recovery quickstart](../README.md#quickstart) uses no sockets. It retries a committed result after an interrupted child process.
+
+The second demo creates a fresh temporary directory, starts the loopback receiver and calls `subscribe_ready` on a generated JSON fixture over MCP stdio. It closes the MCP connection and exits that server process. A headless worker reopens the subscription database, observes the updated fixture and signs the pending event. The receiver commits the inbox item and a queued job. Its separate worker completes a local no-op handler. The demo reopens both databases, checks one accepted delivery and one job in `done` state, prints their IDs and counts, and removes its temporary directory.
 
 ## Install a pinned public checkout
 
@@ -36,6 +39,13 @@ Set `SUBSCRIPTION_PUBLIC_REPO` to the public Git clone URL and `SUBSCRIPTION_PUB
   printf '%s\n' '{"name":"subscription-consumer","version":"0.0.0","private":true}' > package.json
   npm install --offline --ignore-scripts "$lab/artifacts/$archive"
 )
+```
+
+From the consumer directory you can now run the same recovery check without the source tree on the module path.
+
+```sh
+cd /srv/subscription-lab/consumer
+node node_modules/agent-event-runtime/examples/recovery.mjs
 ```
 
 The package manifest keeps `"private": true`. npm builds and installs the local tarball directly. The package has no runtime dependencies.
