@@ -240,6 +240,50 @@ test('control failures preserve the documented error categories and redact arbit
   assert.ok(!JSON.stringify(replies).includes('generated-unknown-code'));
 });
 
+test('subscribe_ready describes an unchecked result when the source is busy', async t => {
+  const store = new SubscriptionStore(':memory:');
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let reads = 0;
+  const source = async () => {
+    if (++reads === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return {version: 1, contract: 'durable_ready', coverage: 'complete', authority: 'authoritative',
+      value: {ready: true}};
+  };
+  const runtime = new SubscriptionRuntime({
+    store, sources: new Map([['job', source]]), routes: new Map([['inbox', {}]]), now: () => 1000,
+  });
+  const args = {source_id: 'job', consumer_id: 'inbox', request_id: 'first', predicate: {path: '/ready', equals: true}};
+  const first = runtime.create('until', args);
+  t.after(async () => {
+    release.resolve();
+    await first;
+    await runtime.stop();
+    store.close();
+  });
+  await entered.promise;
+  const [, catalog, second] = await exchange([encode([...initialize(),
+    request(2, 'tools/list', {}),
+    call(3, 'subscribe_ready', {...args, request_id: 'second'}),
+  ])], runtime);
+  const result = second.result.structuredContent;
+  assert.deepEqual([result.state, result.truth, result.sequence, reads], ['active', 'UNKNOWN', 0, 1]);
+  release.resolve();
+  await first;
+  await runtime.tick();
+  const checked = runtime.get(result.subscription_id);
+  assert.deepEqual([checked.state, checked.truth, checked.sequence, reads], ['ready', 'TRUE', 1, 2]);
+
+  const {description} = catalog.result.tools.find(tool => tool.name === 'subscribe_ready');
+  assert.match(description, /busy/i);
+  assert.match(description, /\bactive\b/);
+  assert.match(description, /\bUNKNOWN\b/);
+  assert.match(description, /before (the )?(first|initial) check/i);
+});
+
 test('a full subscription store reports capacity over MCP and still accepts a creation retry', async t => {
   const store = new SubscriptionStore(':memory:', {maxSubscriptions: 1});
   t.after(() => store.close());

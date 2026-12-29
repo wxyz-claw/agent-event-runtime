@@ -81,7 +81,7 @@ function tool(name, description, inputSchema, run) {
 }
 
 const tools = [
-  tool('subscribe_ready', 'Subscribe to readiness. Return the subscription after the initial check and deliver a ready event when the predicate matches.', untilSchema,
+  tool('subscribe_ready', 'Subscribe to readiness. The first matching check emits one ready event and ends the subscription, even if the predicate already holds. If collection is busy, the call may return state active and truth UNKNOWN before the first check.', untilSchema,
     (runtime, args) => runtime.create('until', args)),
   tool('subscribe_changes', 'Subscribe to observed changes. Baseline the first reliable snapshot and deliver subsequent differences.', createSchema,
     (runtime, args) => runtime.create('changes', args)),
