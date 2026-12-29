@@ -12,7 +12,7 @@ Register a trusted source under an opaque `source_id`. Its async function receiv
 
 | Contract | Mode | Meaning |
 | --- | --- | --- |
-| `durable_ready` | `until` | Evaluate the current reliable snapshot immediately, including on creation. A match ends the subscription with a `ready` event. |
+| `durable_ready` | `until` | Evaluate the first reliable snapshot, even if the condition already holds. The first match ends the subscription with a `ready` event. |
 | `observe_change` | `changes` | Baseline the first reliable snapshot silently. Emit `changed` for distinct later reliable snapshots, with bounded differences. |
 | `source_emitted` | `emitted` | The source reports a discrete occurrence with a stable `source_event_id`. Deliver the first observed occurrence and deduplicate replays for this subscription. |
 
@@ -49,7 +49,7 @@ The result includes `subscription_id`, `state`, `sequence` and `truth`. Subscrip
 
 The configuration SDK accepts v1 configs and patches and computes stable redacted summaries. Import `normalizeConfig`, `normalizePatch` and `configSummary` from `agent-event-runtime/configuration`. A subscription has a separate positive `revision`. A meaningful edit or lifecycle transition increments it. Ordinary collection, collection retries and delivery leave the revision stable. A repeated create matches the original creation configuration even after edits. [Control semantics and examples](controls.md)
 
-IDs supplied by a control client use 1–128 ASCII letters, digits, dots, underscores or hyphens, starting with an alphanumeric character. The default interval is 1,000 ms and the supported interval range is 20 ms through 24 hours. Creation attempts the initial read immediately. If a source or collection slot is busy, the scheduler picks up the due subscription. A deadline which has already passed ends the subscription before another source read.
+IDs supplied by a control client use 1–128 ASCII letters, digits, dots, underscores or hyphens, starting with an alphanumeric character. The default interval is 1,000 ms and the supported interval range is 20 ms through 24 hours. Creation attempts the initial read immediately. If the source or a collection slot is busy, `subscribe_ready` can return `state: active` and `truth: UNKNOWN` before the first check. The scheduler picks up the due subscription when capacity becomes available. A deadline which has already passed ends the subscription before another source read.
 
 Register a `Map` of source IDs and a separate `Map` of consumer routes when constructing `new SubscriptionRuntime({store,sources,routes})`. For an event-driven source, register a null reader, create an emitted subscription, and pass each occurrence to `runtime.ingest(sourceId, subscriptionId, observation)` from trusted adapter code. A polled occurrence reader can return a new continuation cursor for a previously seen matching occurrence. Conflicting content for an existing source occurrence yields `UNKNOWN` and preserves the checkpoint. Incoming source values have data authority only. Routing, code execution and handler configuration belong to the host.
 
