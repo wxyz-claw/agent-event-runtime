@@ -27,6 +27,7 @@
     "a later transient denial invalidates just that catalog scope and reports its gap",
     "a slow second backend cannot publish an earlier authorization after the owner changes",
     "a transient source authorization gap preserves healthy primary and secondary catalogs",
+    "composite revalidation can only narrow the host catalog and keeps its gaps",
     "healthy catalogs remain complete and denied scopes stay omitted without a transient gap",
     "late catalog grants start a distinct publication and a failed shared save fences discovery",
     "two overlapping catalog requests share neither a save nor authorization results",

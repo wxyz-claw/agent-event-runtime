@@ -18,11 +18,11 @@ export async function listBackendEvents(backends){
  const results=settled.map(result=>{
   if(result.status==='rejected')return result;
   try{return{status:'fulfilled',value:currentCatalog(result.value)};}
-  catch(reason){return{status:'rejected',reason};}
+  catch(reason){return{status:'rejected',reason,priorGaps:result.value?._meta?.source_catalog_gaps};}
  });
  for(let index=0;index<results.length;index++)if(results[index].status==='rejected'&&!inputs[index].unavailable(results[index].reason))throw results[index].reason;
  if(results.every(result=>result.status==='rejected'))throw results[0].reason;
- const gaps=[...backends.filter(backend=>!backend.list).map(backend=>backend.gap),...results.flatMap((result,index)=>result.status==='rejected'?[inputs[index].gap]:result.value?._meta?.source_catalog_gaps??[])];
+ const gaps=[...backends.filter(backend=>!backend.list).map(backend=>backend.gap),...results.flatMap((result,index)=>result.status==='rejected'?[...(result.priorGaps??[]),inputs[index].gap]:result.value?._meta?.source_catalog_gaps??[])];
  return{events:results.flatMap(result=>result.status==='fulfilled'?result.value.events:[]),...(gaps.length?{_meta:{source_catalog_gaps:gaps}}:{})};
 }
 
