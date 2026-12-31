@@ -140,3 +140,46 @@ test('two overlapping catalog requests share neither a save nor authorization re
  assert.equal(calls,6);
  assert.equal(save.mock.callCount(),2);
 });
+
+test('composite revalidation can only narrow the host catalog and keeps its gaps',{timeout:4000},async t=>{
+ const first={...source('first'),scopes:['alpha','beta','gamma']};
+ const h=setup(t,{sources:[first]});
+ const backend=defaultEngineBackend(h.engine);
+ let held=Promise.withResolvers(),ready=Promise.withResolvers();
+ const narrowed={...backend,list:async()=>{
+  const view=await backend.list();
+  view.events=view.events.slice(0,1);
+  view.events[0].description='fixture restriction';
+  view.events[0].inputSchema.properties.account_id.enum=['alpha','gamma'];
+  view._meta={source_catalog_gaps:['host_restricted']};
+  ready.resolve();
+  return view;
+ }};
+ const extra={id:'extra',list:()=>held.promise};
+ const request=()=>dispatcher(h.engine,{backends:[narrowed,extra]})('events/list',params);
+ const check=(result,visible)=>{
+  assert.deepEqual(result.events.map(e=>e.name),['first.message.created','extra.record.ready']);
+  assert.deepEqual(result.events[0].inputSchema.properties.account_id.enum,visible);
+  assert.equal(result.events[0].description,'fixture restriction');
+  assert.deepEqual(result._meta.source_catalog_gaps,['host_restricted']);
+ };
+ const pending=request();
+ try{
+  await ready.promise;
+  first.authorize=async scope=>{if(scope==='gamma')throw new EventError(-32012,'scope_forbidden');};
+  await assert.rejects(h.engine.authorize(first,'gamma'),{code:-32012});
+ }finally{held.resolve({events:[{name:'extra.record.ready'}]});}
+ check(await pending,['alpha']);
+ first.authorize=async()=>{};
+ check(await request(),['alpha','gamma']);
+ held=Promise.withResolvers();ready=Promise.withResolvers();
+ const losing=request();
+ try{
+  await ready.promise;
+  first.authorize=async()=>{throw new EventError(-32015,'reader_session_unavailable');};
+  for(const scope of first.scopes)await assert.rejects(h.engine.authorize(first,scope),{code:-32015});
+ }finally{held.resolve({events:[{name:'extra.record.ready'}]});}
+ const result=await losing;
+ assert.deepEqual(result.events,[{name:'extra.record.ready'}]);
+ assert.deepEqual(result._meta.source_catalog_gaps,['host_restricted','default_backend_unavailable']);
+});

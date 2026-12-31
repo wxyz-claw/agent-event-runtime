@@ -22,7 +22,29 @@ const catalogOwner=Symbol('catalogOwner');
 const catalogChecks=new WeakMap();
 export function currentCatalog(value){
   const check=catalogChecks.get(value);
-  return check?check():value;
+  if(!check)return value;
+  // A trusted host can remove definitions and filter a scope enum in place.
+  // Use the fresh engine view only as an upper bound on that narrower view.
+  const current=check(),available=new Map(current.events.map(event=>[event.name,event]));
+  const events=[],sources=new Set();
+  for(const event of value.events){
+    sources.add(event.name.split('.')[0]);
+    const fresh=available.get(event.name);
+    if(!fresh)continue;
+    const field=fresh.inputSchema.required[0],allowed=fresh.inputSchema.properties[field].enum;
+    const schema=event.inputSchema,properties=schema?.properties,filter=properties?.[field];
+    if(!Array.isArray(filter?.enum))continue;
+    const scopes=filter.enum.filter(scope=>allowed.includes(scope));
+    if(!scopes.length)continue;
+    events.push(scopes.length===filter.enum.length?event:{...event,inputSchema:{...schema,
+      properties:{...properties,[field]:{...filter,enum:scopes}}}});
+  }
+  // Do not reintroduce diagnostics for a source the host filtered out.
+  const gaps=new Set(value._meta?.source_catalog_gaps??[]);
+  for(const gap of current._meta?.source_catalog_gaps??[]){
+    if(sources.has(gap.split(':')[1]))gaps.add(gap);
+  }
+  return{...value,events,...(gaps.size?{_meta:{...value._meta,source_catalog_gaps:[...gaps]}}:{})};
 }
 const keys=(value,expected)=>value && typeof value==='object' && !Array.isArray(value) && Object.keys(value).sort().join(',')===[...expected].sort().join(',');
 const iso=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
