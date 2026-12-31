@@ -104,9 +104,11 @@
     "ambiguous notification completion and interrupted claims never authorize another effect",
     "an expired claim becomes an unknown effect and blocks a second notification",
     "claims bind to an acknowledged synthetic receipt and completed outcomes survive restart",
+    "disposition sweep upgrades a legacy unknown and prunes only known outcomes at the receipt deadline",
     "invalid consumer classifications are rejected and unresolved reasons remain finite",
     "notification evidence is caller-attested, duplicate versions are suppressed, and receipt identity is strict",
-    "unavailable authorization fails closed and fences an in-flight classification"
+    "unavailable authorization fails closed and fences an in-flight classification",
+    "unchanged disposition reads check storage without copying the ledger and still expire claims"
   ],
   "regressions/events/engine.test.mjs": [
     "Engine verification and delivery carry the subscribed ID in the callback header",

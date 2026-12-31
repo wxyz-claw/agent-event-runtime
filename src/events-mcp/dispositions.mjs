@@ -128,19 +128,24 @@ class DispositionLedger {
   o.disposition=gap(o.intent==='notify'?'effect_outcome_unknown':'claim_interrupted');
  }
  sweep(restart=false){
-  this.ensure();const now=this.now(),data=structuredClone(this.data),at=Math.max(now,data.lastObservedAt);let changed=false;
+  this.ensure();
+  const now=this.now(),at=Math.max(now,this.data.lastObservedAt);
+  const interrupt=restart?'restart':now<this.data.lastObservedAt?'clock_regressed':null;
+  const interrupted=o=>o.state==='claimed' && (interrupt!==null || now>=o.expiresAt);
+  const legacy=o=>o.state==='completed' && callerUnknownNotification(o);
+  // Never evict unresolved gaps, unknown effects or pending digests.
+  const keep=e=>Date.parse(e.receipt.confirmedAt)+DELIVERY_RECEIPT_TTL>now ||
+    e.operations.some(o=>o.state==='unknown' || ['unresolved_gap','digest_pending'].includes(o.disposition.classification));
+  // After the lease and disk check, copy only when this sweep needs a commit.
+  // Re-evaluate retention after fencing claims, using the same clock sample.
+  if(!this.data.entries.some(e=>e.operations.some(o=>legacy(o)||interrupted(o)) || !keep(e)))return;
+  const data=structuredClone(this.data);
   for(const e of data.entries)for(const o of e.operations){
-   if(o.state==='completed' && callerUnknownNotification(o)){o.state='unknown';changed=true;}
-   if(o.state==='claimed' && (restart || now<data.lastObservedAt || now>=o.expiresAt)){
-    this.closeClaim(o,restart?'restart':now<data.lastObservedAt?'clock_regressed':'expired',at);changed=true;
-   }
+   if(legacy(o))o.state='unknown';
+   if(interrupted(o))this.closeClaim(o,interrupt??'expired',at);
   }
-  // Keep unresolved gaps, unknown effects and pending digests. Known terminal
-  // entries may leave only once their receipt authority has expired. No history
-  // is replayed and capacity exhaustion blocks claims rather than evicting gaps.
-  const retained=data.entries.filter(e=>Date.parse(e.receipt.confirmedAt)+DELIVERY_RECEIPT_TTL>now || e.operations.some(o=>o.state==='unknown' || ['unresolved_gap','digest_pending'].includes(o.disposition.classification)));
-  if(retained.length!==data.entries.length){data.entries=retained;changed=true;}
-  if(changed){data.lastObservedAt=at;this.commit(data);}
+  data.entries=data.entries.filter(keep);
+  data.lastObservedAt=at;this.commit(data);
  }
  authority(binding){
   this.engine.checkSession();

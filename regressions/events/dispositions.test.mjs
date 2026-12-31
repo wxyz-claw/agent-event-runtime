@@ -70,3 +70,48 @@ test('a backwards consumer clock blocks claims after committed ledger activity',
  assert.throws(()=>f.ledger.claim({receipt:binding,operation_id:operation(11),intent:'notify'}),{code:-32015});
  assert.equal(f.ledger.status().new_effect_claims,'clock_regressed');
 });
+
+test('unchanged disposition reads check storage without copying the ledger and still expire claims',async t=>{
+ const f=receiptFixture(t);await f.enroll();const {receipt}=await f.arrive();
+ const binding=f.dispositionReceiptBinding(receipt);
+ const args={receipt:binding,operation_id:operation(12),intent:'notify',lease_ms:1000};
+ const claim=f.ledger.claim(args),before=f.ledger.data;
+ const clone=globalThis.structuredClone;
+ let copies=0,reads=0;
+ t.mock.method(globalThis,'structuredClone',(value,...options)=>{
+  if(value===before)copies++;
+  return clone(value,...options);
+ });
+ const read=f.ledger.readDisk.bind(f.ledger);
+ t.mock.method(f.ledger,'readDisk',()=>{reads++;return read();});
+ f.h.advance(999);
+ assert.equal(f.ledger.status().active_claims,1);
+ assert.equal(f.ledger.read({receipts:[binding]}).dispositions[0].operations[0].state,'claimed');
+ assert.deepEqual(f.ledger.claim(args),claim);
+ assert.equal(reads,3);
+ assert.equal(copies,0);
+ f.h.advance(1);
+ assert.equal(f.ledger.status().unknown_notification_effects,1);
+ assert.equal(before.entries[0].operations[0].state,'claimed');
+ assert.equal(f.ledger.claim(args).state,'unknown');
+});
+
+test('disposition sweep upgrades a legacy unknown and prunes only known outcomes at the receipt deadline',async t=>{
+ const f=receiptFixture(t);await f.enroll();
+ const outcomes=[{classification:'suppressed',reason:'policy_suppressed'},{classification:'unresolved_gap',reason:'effect_outcome_unknown'}];
+ for(const [i,disposition] of outcomes.entries()){
+  const {receipt}=await f.arrive('record-'+i),binding=f.dispositionReceiptBinding(receipt);
+  const operation_id=operation(13+i),claim=f.ledger.claim({receipt:binding,operation_id,intent:'notify'});
+  f.ledger.complete({receipt:binding,operation_id,fence:claim.fence,claim_token:claim.claim_token,disposition});
+ }
+ const legacy=structuredClone(f.ledger.data);
+ legacy.entries[1].operations[0].state='completed';
+ f.ledger.commit(legacy);
+ f.ledger.sweep();
+ assert.equal(f.ledger.data.entries[1].operations[0].state,'unknown');
+ f.h.advance(f.receiptApi.DELIVERY_RECEIPT_TTL-1);
+ assert.equal(f.ledger.status().entries,2);
+ f.h.advance(1);
+ assert.equal(f.ledger.status().entries,1);
+ assert.equal(f.ledger.status().unknown_notification_effects,1);
+});
