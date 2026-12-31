@@ -427,10 +427,15 @@ export class EventEngine {
       const scopes=[],failures=[];
       for(let i=0;i<results.length;i++){
         const result=results[i];
-        if(result.status==='fulfilled'){
+        // A newer failure can fence this request before its own successful
+        // check commits. Distinguish current unavailability from denial.
+        const granted=result.status==='fulfilled';
+        const changed=!granted && result.reason instanceof EventError &&
+          result.reason.code===-32012 && result.reason.data?.reason==='access_changed';
+        if(granted || changed){
           const scope=requested[i],key=group(s.id,scope);
           if(this.sources.get(s.id)!==s || !s.scopes.includes(scope))continue;
-          if(this.granted(key,result.value) && (!this.#boundSources.has(s.id) ||
+          if(granted && this.granted(key,result.value) && (!this.#boundSources.has(s.id) ||
              bindings.has(key) && this.#pendingGrants.get(key)?.binding===bindings.get(key)))scopes.push(scope);
           else if(this.store.state.access[key]?.status==='unavailable'){
             const error=new EventError(-32015,'source_unavailable');
