@@ -30,6 +30,7 @@
     "composite revalidation can only narrow the host catalog and keeps its gaps",
     "healthy catalogs remain complete and denied scopes stay omitted without a transient gap",
     "late catalog grants start a distinct publication and a failed shared save fences discovery",
+    "overlapping catalogs retain a newer transient gap and omit a genuinely denied scope",
     "two overlapping catalog requests share neither a save nor authorization results",
     "unexpected catalog failures are not hidden by the secondary backend merge",
     "warm catalog scopes authorize individually but share one unchanged publication",

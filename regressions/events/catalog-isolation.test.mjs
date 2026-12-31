@@ -183,3 +183,29 @@ test('composite revalidation can only narrow the host catalog and keeps its gaps
  assert.deepEqual(result.events,[{name:'extra.record.ready'}]);
  assert.deepEqual(result._meta.source_catalog_gaps,['host_restricted','default_backend_unavailable']);
 });
+
+test('overlapping catalogs retain a newer transient gap and omit a genuinely denied scope', {timeout:5000},async t=>{
+ for(const [peer,denied] of [[true,false],[false,false],[true,true]]){
+  const first=source('first'),sources=peer?[first,source('second')]:[first];
+  const h=setup(t,{sources});
+  const dispatch=dispatcher(h.engine);
+  const request=()=>dispatch('events/list',params);
+  await request();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  first.authorize=async()=>{entered.resolve();await release.promise;};
+  const earlier=request();
+  await entered.promise;
+  first.authorize=async()=>{throw denied?new EventError(-32012,'scope_forbidden'):new EventError(-32015,'reader_session_unavailable');};
+  const check=async pending=>{
+   if(!peer){
+    await assert.rejects(pending,e=>e.code===-32015 && e.data.reason==='source_unavailable' && e.data.source==='first');
+    return;
+   }
+   const result=await pending;
+   assert.deepEqual(result.events.map(e=>e.name),['second.message.created','second.message.modified','second.message.changed']);
+   assert.deepEqual(result._meta?.source_catalog_gaps,denied?undefined:['source_unavailable:first']);
+  };
+  try{await check(request());}finally{release.resolve();}
+  await check(earlier);
+ }
+});
