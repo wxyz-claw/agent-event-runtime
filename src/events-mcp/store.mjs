@@ -1,4 +1,4 @@
-import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync, lstatSync, fsyncSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync, lstatSync, fsyncSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {openContinuity} from './delivery-continuity.mjs';
@@ -40,10 +40,18 @@ export class EventStore {
     if (info.isSymbolicLink() || (directory ? !info.isDirectory() : !info.isFile()) ||
       (info.mode & 0o077) || (process.getuid && info.uid !== process.getuid())) throw new Error('unsafe event state permissions');
   }
-  save() {
+  save({verifyUnchanged=false}={}) {
     this.lease.assertHeld();
     const encoded=JSON.stringify(this.continuity?{...this.state,deliveryEpoch:this.continuity.epoch}:this.state);
     if(Buffer.byteLength(encoded)>MAX_STATE_BYTES)throw new Error('state_too_large');
+    if(verifyUnchanged && this.continuity){
+      this.check(this.directory,true);
+      accessSync(this.directory,constants.W_OK);
+      if(this.continuity.matchesState(encoded)){
+        this.lease.assertHeld();
+        return;
+      }
+    }
     // A unique temp name means a temp abandoned by a killed writer can never
     // block a later commit. On failure only this attempt's temp is removed.
     const temp=this.path+'.'+randomUUID()+'.tmp';

@@ -37,3 +37,25 @@ test('delivery query timestamps compare normalized instants and reject impossibl
  assert.deepEqual(f.receipts.recent({since:'2026-10-02T00:00:00-04:00'}),[]);
  for(const since of ['2026-02-30T00:00:00Z','2026-10-02T24:00:00Z','2026-10-02T00:00:00'])assert.throws(()=>f.receipts.recent({since}),{code:-32602});
 });
+
+test('receipt lookups reuse only the next expiry and always honor an earlier insert or explicit prune',t=>{
+ const f=receiptFixture(t),at=new Date(f.h.now()).toISOString();
+ const receipt={eventId:'evt_'+digest('recent'),subscriptionId:'sub_fixture',generation:'gen_fixture',source:'synthetic',scope:'alpha',recordId:'record-a',version:digest('fixture version'),changeType:'created',observedAt:at,confirmedAt:at,proof:'callback_acknowledged'};
+ f.receipts.retain(receipt);
+ const first=f.receipts.find(receipt.eventId);
+ first.recordId='elsewhere';
+ const parse=Date.parse;let scans=0;
+ t.mock.method(Date,'parse',x=>{if(x===at)scans++;return parse(x);});
+ for(let i=0;i<20;i++)assert.deepEqual(f.receipts.find(receipt.eventId),receipt);
+ assert.equal(scans,0);
+ const earlier=new Date(f.h.now()-100).toISOString(),old={...receipt,eventId:'evt_'+digest('earlier'),confirmedAt:earlier,observedAt:earlier};
+ f.receipts.retain(old);
+ f.h.advance(DELIVERY_RECEIPT_TTL-101);
+ assert.deepEqual(f.receipts.find(old.eventId),old);
+ f.h.advance(1);
+ assert.equal(f.receipts.find(old.eventId),null);
+ assert.deepEqual(f.receipts.find(receipt.eventId),receipt);
+ f.receipts.prune(()=>false);
+ assert.equal(f.receipts.find(receipt.eventId),null);
+ assert.deepEqual(JSON.parse(readFileSync(f.receipts.path,'utf8')).entries,[]);
+});

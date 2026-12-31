@@ -1,9 +1,12 @@
 import {openSync,closeSync,readFileSync,writeFileSync,renameSync,unlinkSync,fsyncSync,fstatSync,constants} from 'node:fs';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
-import {digest} from './hash.mjs';
+import {hash,randomUUID} from 'node:crypto';
+import {digest,fileDigest} from './hash.mjs';
 import {EventError} from './webhook.mjs';
 
+// Process-local integrity check over the exact file bytes. The persisted
+// record keys and completion hashes continue to use the JSON digest.
+const fingerprint=raw=>hash('sha256',raw);
 export const DISPOSITION_CONTRACT='events.dispositions.v1';
 export const SUPPRESSION_REASONS=['policy_suppressed','duplicate_version','stale_version','out_of_order'];
 export const CONSUMER_GAP_REASONS=['content_unavailable','record_unavailable','consumer_interrupted','order_uncertain','effect_outcome_unknown'];
@@ -49,6 +52,7 @@ const operationFields=['operationId','intent','fence','claimToken','authorizatio
 // lease. It never saves EventStore state, reads a source, or performs an effect.
 // Failure latches unavailable for this process; corrupt files are preserved.
 class DispositionLedger {
+ #sweepAt=0;
  constructor(engine,receipts,{now=engine.now}={}){
   this.engine=engine;this.store=engine.store;this.receipts=receipts;this.now=now;
   this.path=join(this.store.directory,'event-dispositions.json');
@@ -56,8 +60,8 @@ class DispositionLedger {
   this.available=true;this.fingerprint=null;
   this.data={schema:1,binding:this.binding,nextFence:1,lastObservedAt:this.now(),entries:[]};
   try{
-   const raw=this.readDisk();
-   if(raw!==null){this.data=JSON.parse(raw);this.validate();this.fingerprint=digest(raw);}
+   const raw=this.readDisk(true);
+   if(raw!==null){this.data=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw));this.validate();this.fingerprint=fingerprint(raw);}
    // A previous process may have sent the effect before dying. Its claims are
    // fenced off even if their wall-clock lease has not expired yet.
    this.sweep(true);
@@ -88,7 +92,7 @@ class DispositionLedger {
    if(e.operations.filter(o=>o.state==='claimed').length>1)throw Error();
   }
  }
- readDisk(){
+ readDisk(load=false){
   this.store.check(this.store.directory,true);
   try{
    this.store.check(this.path);
@@ -96,7 +100,7 @@ class DispositionLedger {
    try{
     const info=fstatSync(fd);
     if(!info.isFile() || info.size>MAX_BYTES || info.mode&0o077 || process.getuid && info.uid!==process.getuid())throw Error();
-    return readFileSync(fd,'utf8');
+    return load?readFileSync(fd):fileDigest(fd,info.size);
    }finally{closeSync(fd);}
   }catch(error){if(error.code==='ENOENT')return null;throw error;}
  }
@@ -104,8 +108,7 @@ class DispositionLedger {
   if(!this.available)throw failure('storage_unavailable');
   try{
    this.store.lease.assertHeld();
-   const raw=this.readDisk();
-   if((raw===null?null:digest(raw))!==this.fingerprint)throw Error();
+   if(this.readDisk()!==this.fingerprint)throw Error();
   }catch{this.available=false;throw failure('storage_unavailable');}
  }
  commit(data){
@@ -119,7 +122,7 @@ class DispositionLedger {
    try{writeFileSync(fd,raw);fsyncSync(fd);}finally{closeSync(fd);}
    this.store.lease.assertHeld();renameSync(temporary,this.path);created=false;
    const dir=openSync(this.store.directory,'r');try{fsyncSync(dir);}finally{closeSync(dir);}
-   this.data=data;this.fingerprint=digest(raw);
+   this.data=data;this.fingerprint=fingerprint(raw);this.#sweepAt=0;
   }catch{this.available=false;throw failure('storage_unavailable');}
   finally{if(created)try{unlinkSync(temporary);}catch{}}
  }
@@ -131,6 +134,7 @@ class DispositionLedger {
   this.ensure();
   const now=this.now(),at=Math.max(now,this.data.lastObservedAt);
   const interrupt=restart?'restart':now<this.data.lastObservedAt?'clock_regressed':null;
+  if(!interrupt && now<this.#sweepAt)return;
   const interrupted=o=>o.state==='claimed' && (interrupt!==null || now>=o.expiresAt);
   const legacy=o=>o.state==='completed' && callerUnknownNotification(o);
   // Never evict unresolved gaps, unknown effects or pending digests.
@@ -138,7 +142,20 @@ class DispositionLedger {
     e.operations.some(o=>o.state==='unknown' || ['unresolved_gap','digest_pending'].includes(o.disposition.classification));
   // After the lease and disk check, copy only when this sweep needs a commit.
   // Re-evaluate retention after fencing claims, using the same clock sample.
-  if(!this.data.entries.some(e=>e.operations.some(o=>legacy(o)||interrupted(o)) || !keep(e)))return;
+  // One deadline for this exact committed ledger. Never skip disk,
+  // authority, restart or clock-regression checks.
+  let next=Infinity;
+  for(const e of this.data.entries){
+   const expires=Date.parse(e.receipt.confirmedAt)+DELIVERY_RECEIPT_TTL;
+   if(expires>now)next=Math.min(next,expires);
+   else if(!keep(e)){next=0;break;}
+   for(const o of e.operations){
+    if(legacy(o)||interrupted(o)){next=0;break;}
+    if(o.state==='claimed')next=Math.min(next,o.expiresAt);
+   }
+   if(!next)break;
+  }
+  if(next){this.#sweepAt=next;return;}
   const data=structuredClone(this.data);
   for(const e of data.entries)for(const o of e.operations){
    if(legacy(o))o.state='unknown';
@@ -171,7 +188,9 @@ class DispositionLedger {
  }
  ordering(r,excludeOperationId){
   const key=this.recordKey(r);
-  const others=[...this.receipts.entries,...this.data.entries.map(e=>e.receipt)].filter(other=>other.eventId!==r.eventId && this.recordKey(other)===key);
+  const others=this.receipts.entries.filter(other=>other.eventId!==r.eventId &&
+   other.source===r.source && other.scope===r.scope && other.recordId===r.recordId && this.recordKey(other)===key);
+  for(const e of this.data.entries)if(e.receipt.eventId!==r.eventId && e.recordKey===key)others.push(e.receipt);
   if(others.some(other=>other.observedAt>r.observedAt))return suppressed('out_of_order');
   if(others.some(other=>other.observedAt===r.observedAt && other.version!==r.version))return gap('order_uncertain');
   const ops=this.data.entries.filter(e=>e.recordKey===key && e.receipt.version===r.version).flatMap(e=>e.operations).filter(o=>o.operationId!==excludeOperationId);
@@ -184,13 +203,23 @@ class DispositionLedger {
    disposition:structuredClone(o.disposition),closed_by:o.closedBy,notification_evidence:o.disposition.classification==='notified'?'caller_attested_not_service_verified':null};
  }
  result(e,o){return{contract:DISPOSITION_CONTRACT,event_id:e.receipt.eventId,...this.projection(o)};}
+ #previous(id){
+  for(const e of this.data.entries)for(const o of e.operations)if(o.operationId===id)return{e,o};
+ }
+ // A claim transition owns one row. Share the others without mutating
+ // the current snapshot, including if the durable publication fails.
+ #edit(eventId){
+  const entries=this.data.entries.slice(),index=entries.findIndex(e=>e.receipt.eventId===eventId);
+  if(index!==-1)entries[index]=structuredClone(entries[index]);
+  return{data:{...this.data,entries},entry:entries[index]};
+ }
  claim(args){
   if(!keys(args,['receipt','operation_id','intent',...(args?.lease_ms!==undefined?['lease_ms']:[])]) || !validBinding(args.receipt) || !OP(args.operation_id) || !['notify','classify'].includes(args.intent) || args.lease_ms!==undefined && (!Number.isSafeInteger(args.lease_ms) || args.lease_ms<1000 || args.lease_ms>300000))throw new EventError(-32602,'invalid_disposition_arguments');
   this.sweep();
   const authority=this.authority(args.receipt);
   if(authority.gap)return{contract:DISPOSITION_CONTRACT,event_id:args.receipt.event_id,recorded:false,disposition:authority.gap};
   const r=authority.receipt;
-  const prior=this.data.entries.flatMap(e=>e.operations.map(o=>({e,o}))).find(({o})=>o.operationId===args.operation_id);
+  const prior=this.#previous(args.operation_id);
   if(prior){
    if(prior.e.receipt.eventId!==r.eventId || prior.o.intent!==args.intent || prior.o.expiresAt-prior.o.claimedAt!==(args.lease_ms??LEASE_MS))throw failure('operation_conflict');
    const blocker=authority.obsolete??(prior.o.state==='claimed'?this.ordering(r,prior.o.operationId):null);
@@ -200,7 +229,7 @@ class DispositionLedger {
    return this.result(prior.e,prior.o);
   }
   if(this.now()<this.data.lastObservedAt)throw failure('clock_regressed');
-  const data=structuredClone(this.data);let e=data.entries.find(e=>e.receipt.eventId===r.eventId);
+  let {data,entry:e}=this.#edit(r.eventId);
   if(e?.operations.some(o=>o.state==='claimed'))throw failure('claim_in_progress');
   if(data.entries.length>=MAX_ENTRIES && !e || e?.operations.length>=MAX_OPERATIONS || data.nextFence>=Number.MAX_SAFE_INTEGER)throw failure('budget_exhausted');
   const automatic=authority.obsolete??this.ordering(r);
@@ -227,12 +256,12 @@ class DispositionLedger {
    this.invalidate(e,o,authority.epoch!==o.authorizationEpoch?'access_changed':blocker?.reason==='order_uncertain'?'order_uncertain':'version_changed');throw failure('stale_completion');
   }
   if(outcome.classification==='notified' && o.intent!=='notify')throw failure('notification_claim_required');
-  const data=structuredClone(this.data),entry=data.entries.find(v=>v.receipt.eventId===e.receipt.eventId),operation=entry.operations.find(v=>v.operationId===o.operationId);
+  const {data,entry}=this.#edit(e.receipt.eventId),operation=entry.operations.find(v=>v.operationId===o.operationId);
   operation.state=o.intent==='notify' && outcome.classification==='unresolved_gap'?'unknown':'completed';operation.disposition=outcome;operation.completionHash=hash;operation.closedBy='consumer';operation.completedAt=this.now();data.lastObservedAt=this.now();
   this.commit(data);return this.result(entry,operation);
  }
  invalidate(e,o,reason){
-  const data=structuredClone(this.data),operation=data.entries.find(v=>v.receipt.eventId===e.receipt.eventId).operations.find(v=>v.operationId===o.operationId);
+  const {data,entry}=this.#edit(e.receipt.eventId),operation=entry.operations.find(v=>v.operationId===o.operationId);
   data.lastObservedAt=Math.max(this.now(),data.lastObservedAt);this.closeClaim(operation,reason,data.lastObservedAt);this.commit(data);
  }
  read(args){
@@ -249,13 +278,15 @@ class DispositionLedger {
  status(){
   try{this.sweep();}catch{}
   if(!this.available)return{contract:DISPOSITION_CONTRACT,storage:'unavailable',new_effect_claims:'blocked',retained_receipts_without_disposition:null,counts_scope:'recorded_ledger_entries',notification_evidence:'caller_attested_not_service_verified'};
-  const counts={notified:0,digest_pending:0,suppressed:0,unresolved_gap:0};let active=0,unknown=0;
+  const counts={notified:0,digest_pending:0,suppressed:0,unresolved_gap:0},recorded=new Set();
+  let active=0,unknown=0,operationCapacity=0;
   for(const e of this.data.entries){
    const final=e.operations.findLast(o=>o.disposition.classification==='notified')??e.operations.at(-1);counts[final.disposition.classification]++;
-   active+=e.operations.filter(o=>o.state==='claimed').length;unknown+=e.operations.filter(unknownNotification).length;
+   for(const o of e.operations){if(o.state==='claimed')active++;if(unknownNotification(o))unknown++;}
+   if(e.operations.length>=MAX_OPERATIONS)operationCapacity++;
+   recorded.add(e.receipt.eventId);
   }
-  const operationCapacity=this.data.entries.filter(e=>e.operations.length>=MAX_OPERATIONS).length;
-  const at=this.now(),session=this.store.state.session,recorded=new Set(this.data.entries.map(e=>e.receipt.eventId));
+  const at=this.now(),session=this.store.state.session;
   const unrecorded=this.engine.paused || this.engine.storageFault || session.ended || session.expiresAt!==null && session.expiresAt<=at?0:this.receipts.entries.filter(r=>{
    if(recorded.has(r.eventId) || Date.parse(r.confirmedAt)>at || Date.parse(r.confirmedAt)+DELIVERY_RECEIPT_TTL<=at)return false;
    try{this.subscriptionAuthority(r);return true;}catch{return false;}

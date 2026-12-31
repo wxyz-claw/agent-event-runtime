@@ -29,11 +29,13 @@
     "a transient source authorization gap preserves healthy primary and secondary catalogs",
     "composite revalidation can only narrow the host catalog and keeps its gaps",
     "healthy catalogs remain complete and denied scopes stay omitted without a transient gap",
+    "identical enrolled catalogs verify the sealed pair without rewriting or cloning state",
     "late catalog grants start a distinct publication and a failed shared save fences discovery",
     "overlapping catalogs retain a newer transient gap and omit a genuinely denied scope",
     "two overlapping catalog requests share neither a save nor authorization results",
     "unexpected catalog failures are not hidden by the secondary backend merge",
     "warm catalog scopes authorize individually but share one unchanged publication",
+    "warm discovery refuses an externally changed seal, state, receipt or lease",
     "when every existing source is unavailable, the engine rejects and secondary backend fallback reports the catalog gap"
   ],
   "regressions/events/combined-events.test.mjs": [
@@ -56,7 +58,8 @@
   "regressions/events/delivered-events.test.mjs": [
     "delivery query timestamps compare normalized instants and reject impossible values",
     "delivery receipts persist metadata only, preserve engine state, and expire",
-    "duplicate receipts do not extend retention or replace identity; invalid receipt files fail closed"
+    "duplicate receipts do not extend retention or replace identity; invalid receipt files fail closed",
+    "receipt lookups reuse only the next expiry and always honor an earlier insert or explicit prune"
   ],
   "regressions/events/delivery-continuity.test.mjs": [
     "acknowledged delivery identity survives restart without replaying an unchanged observation"
@@ -109,11 +112,14 @@
   ],
   "regressions/events/dispositions.test.mjs": [
     "a backwards consumer clock blocks claims after committed ledger activity",
+    "a claim or completion copies only the changed row and leaves prior snapshots intact",
     "ambiguous notification completion and interrupted claims never authorize another effect",
     "an expired claim becomes an unknown effect and blocks a second notification",
     "claims bind to an acknowledged synthetic receipt and completed outcomes survive restart",
     "disposition sweep upgrades a legacy unknown and prunes only known outcomes at the receipt deadline",
     "invalid consumer classifications are rejected and unresolved reasons remain finite",
+    "large ledger checks bound the read buffer and verify a changed final byte after short reads",
+    "ledger calls compare full disk bytes without re-encoding the serialized ledger",
     "notification evidence is caller-attested, duplicate versions are suppressed, and receipt identity is strict",
     "unavailable authorization fails closed and fences an in-flight classification",
     "unchanged disposition reads check storage without copying the ledger and still expire claims"

@@ -2,21 +2,27 @@
 // The old engine rejects the extra state key before any delivery. The seal
 // contains only digests, an epoch and at most one pending rename.
 import {createHash,randomUUID} from 'node:crypto';
-import {closeSync,openSync,fsyncSync,lstatSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
+import {fileDigest} from './hash.mjs';
+import {constants,fstatSync,closeSync,openSync,fsyncSync,lstatSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join,basename} from 'node:path';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const checkpoint='delivery-continuity.json',state='state.json',catalog='delivered-events.json';
 const requireProof=ok=>{if(!ok)throw Error('delivery_continuity_unproven');};
-function read(dir,name,limit){
+function read(dir,name,limit,digestOnly=false){
  const path=join(dir,name);
  let st;
  try{st=lstatSync(path);}catch(error){if(error.code==='ENOENT')return null;throw error;}
  requireProof(st.isFile()&&st.uid===process.getuid()&&!(st.mode&0o077)&&st.size<=limit);
- return readFileSync(path);
+ if(!digestOnly)return readFileSync(path);
+ const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+ try{
+  const opened=fstatSync(fd);
+  requireProof(opened.ino===st.ino&&opened.dev===st.dev&&opened.uid===st.uid&&opened.mode===st.mode);
+  return fileDigest(fd,st.size);
+ }finally{closeSync(fd);}
 }
 function digest(dir,name){
- const bytes=read(dir,name,8*1024*1024);
- return bytes===null?null:hash(bytes);
+ return read(dir,name,8*1024*1024,true);
 }
 export const deliveryPair=dir=>({[state]:digest(dir,state),[catalog]:digest(dir,catalog)});
 function put(dir,name,value,attempt={}){
@@ -57,7 +63,16 @@ export function openContinuity(dir){
  // While the intent may be durable, only this exact temp proves that
  // rename never occurred. Keep it through any failure retiring the intent.
  let pendingTemp=null;
- return{epoch,get pendingTemp(){return pendingTemp;},publish(path,temp,encoded){
+ return{epoch,get pendingTemp(){return pendingTemp;},
+ matchesState(encoded){
+  // No timestamp cache. Both durable halves and their exact checkpoint
+  // must still match this writer's last successful publication.
+  requireProof(!pendingTemp&&read(dir,checkpoint,2048)?.equals(Buffer.from(sealed)));
+  const observed=deliveryPair(dir);
+  requireProof(observed[state]===pair[state]&&observed[catalog]===pair[catalog]);
+  return hash(encoded)===pair[state];
+ },
+ publish(path,temp,encoded){
   const name=basename(path);
   requireProof(!pendingTemp&&(name===state||name===catalog)&&digest(dir,name)===pair[name]);
   const next=hash(encoded),write={name,previous:pair[name],temp:basename(temp)};

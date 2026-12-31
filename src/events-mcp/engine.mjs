@@ -276,8 +276,12 @@ export class EventEngine {
   }
   pause(){this.paused=true;this.sessionController.abort(new EventError(-32015,'source_cancelled'));}
   exclusive(operation){return this.#exclusive(operation);}
+  #enqueue(operation){
+    const work=this.queue.then(operation);
+    this.queue=work.catch(()=>{});return work;
+  }
   #exclusive(operation, idlePlan){
-    const work=this.queue.then(async()=>{
+    return this.#enqueue(async()=>{
       this.checkSession();
       // Only an ordinary tick's empty scope has no operation to roll back.
       // Check membership inside this queue, after any queued enrollment.
@@ -285,7 +289,7 @@ export class EventEngine {
         return await (this.deferScans()?{enrollmentPending:true}:null);
       const before=structuredClone(this.store.state);
       try{return await operation();}catch(error){if(!this.storageFault)this.store.state=before;throw error;}
-    });this.queue=work.catch(()=>{});return work;
+    });
   }
   prune(){
     const before=this.store.state.subscriptions.length;
@@ -343,9 +347,12 @@ export class EventEngine {
     // entry. Never reuse a completed write or cross another queued operation.
     if(!binding && !recoverySignal && catalog?.[catalogOwner]===this && this.granted(key,epoch)){
       if(!catalog.saving || catalog.tail!==this.queue){
-        const saving=this.exclusive(()=>{
+        // This branch changes no engine state, so it needs no rollback
+        // snapshot. Preserve queue order, the storage fence and revalidation.
+        const saving=this.#enqueue(async()=>{
+          this.checkSession();
           if(catalog.saving===saving)catalog.saving=null;
-          this.persist();
+          this.#commit(()=>this.store.save({verifyUnchanged:true}));
         });
         catalog.saving=saving;catalog.tail=this.queue;
       }
