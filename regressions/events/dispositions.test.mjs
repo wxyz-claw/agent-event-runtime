@@ -1,3 +1,5 @@
+import {syncBuiltinESMExports} from 'node:module';
+import fs,{readFileSync,writeFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {digest} from '../../src/events-mcp/hash.mjs';
@@ -114,4 +116,83 @@ test('disposition sweep upgrades a legacy unknown and prunes only known outcomes
  f.h.advance(1);
  assert.equal(f.ledger.status().entries,1);
  assert.equal(f.ledger.status().unknown_notification_effects,1);
+});
+
+test('ledger calls compare full disk bytes without re-encoding the serialized ledger',async t=>{
+ const f=receiptFixture(t);await f.enroll();const {receipt}=await f.arrive();
+ const binding=f.dispositionReceiptBinding(receipt);
+ const args={receipt:binding,operation_id:operation(21),intent:'classify'};
+ const claim=f.ledger.claim(args);
+ const complete={receipt:binding,operation_id:args.operation_id,fence:claim.fence,claim_token:claim.claim_token,disposition:{classification:'digest_pending'}};
+ const outcome=f.ledger.complete(complete),raw=readFileSync(f.ledger.path,'utf8');
+ const encode=JSON.stringify;
+ let encoded=0;
+ t.mock.method(JSON,'stringify',(value,...rest)=>{
+  if(value===raw)encoded++;
+  return encode(value,...rest);
+ });
+ assert.equal(f.ledger.read({receipts:[binding]}).dispositions[0].recorded,true);
+ assert.deepEqual(f.ledger.claim(args),outcome);
+ assert.deepEqual(f.ledger.complete(complete),outcome);
+ assert.equal(f.ledger.status().entries,1);
+ assert.equal(encoded,0);
+ // Same path, inode and length. Metadata alone is not an integrity witness.
+ const changed=raw.replace('digest_pending','digest_pendinX');
+ assert.notEqual(changed,raw);assert.equal(changed.length,raw.length);
+ writeFileSync(f.ledger.path,changed);
+ assert.throws(()=>f.ledger.claim(args),{data:{reason:'disposition_storage_unavailable'}});
+ assert.equal(f.ledger.available,false);
+});
+
+test('a claim or completion copies only the changed row and leaves prior snapshots intact',async t=>{
+ const f=receiptFixture(t);await f.enroll();
+ const first=f.dispositionReceiptBinding((await f.arrive('item-a')).receipt);
+ const second=f.dispositionReceiptBinding((await f.arrive('item-b')).receipt);
+ f.ledger.claim({receipt:first,operation_id:operation(30),intent:'classify'});
+ const before=f.ledger.data,original=structuredClone(before);
+ const args={receipt:second,operation_id:operation(31)};
+ const claim=f.ledger.claim({...args,intent:'classify'});
+ const claimed=f.ledger.data;
+ assert.deepEqual(before,original);
+ assert.ok(before.entries[0]===claimed.entries[0]);
+ f.ledger.complete({...args,fence:claim.fence,claim_token:claim.claim_token,disposition:{classification:'digest_pending'}});
+ assert.equal(claimed.entries[1].operations[0].state,'claimed');
+ assert.ok(claimed.entries[0]===f.ledger.data.entries[0]);
+ assert.equal(f.ledger.data.entries[1].operations[0].state,'completed');
+ // A warm sweep deadline must not mask clock regression.
+ assert.equal(f.ledger.status().active_claims,1);
+ f.h.advance(-1);
+ assert.equal(f.ledger.status().active_claims,0);
+ assert.equal(f.ledger.data.entries[0].operations[0].closedBy,'clock_regressed');
+});
+
+test('large ledger checks bound the read buffer and verify a changed final byte after short reads',async t=>{
+ const f=receiptFixture(t);await f.enroll();
+ const binding=f.dispositionReceiptBinding((await f.arrive()).receipt);
+ const args={receipt:binding,operation_id:operation(32),intent:'classify'};
+ f.ledger.claim(args);
+ const data=structuredClone(f.ledger.data);
+ for(let i=1;i<=96;i++){
+  const e=structuredClone(data.entries[0]);e.receipt.recordId='row-'+i;e.receipt.eventId='evt_'+digest(i);
+  e.recordKey=f.ledger.recordKey(e.receipt);e.operations[0].operationId='op_'+digest(i);
+  e.operations[0].fence=data.nextFence++;data.entries.push(e);
+ }
+ f.ledger.commit(data);f.ledger.validate();
+ const raw=readFileSync(f.ledger.path);
+ assert.ok(raw.length>65536);
+ const read=fs.readSync;let checked=0,largest=0;
+ const stub=t.mock.method(fs,'readSync',(fd,b,offset,length,position)=>{
+  if(b.length<1024)return read(fd,b,offset,length,position);
+  largest=Math.max(largest,b.length);
+  const n=read(fd,b,offset??0,Math.min(8191,length??b.length),position??null);
+  checked+=n;return n;
+ });
+ syncBuiltinESMExports();
+ try{
+  assert.equal(f.ledger.claim(args).state,'claimed');
+  assert.equal(checked,raw.length);assert.ok(largest<=65536);
+  raw[raw.length-1]^=1;writeFileSync(f.ledger.path,raw);
+  assert.throws(()=>f.ledger.claim(args),{data:{reason:'disposition_storage_unavailable'}});
+  assert.equal(checked,raw.length*2);
+ }finally{stub.mock.restore();syncBuiltinESMExports();}
 });

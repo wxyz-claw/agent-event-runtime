@@ -38,6 +38,7 @@ function validDeliveryReceipt(receipt, catalog){
 // owning EventStore's writer lock also protects this bounded sidecar.
 class DeliveredEvents {
  #uncertain=false;
+ #pruneAt=-Infinity;
  constructor(store,{now=Date.now}={}){
   this.store=store;this.now=now;this.path=join(store.directory,'delivered-events.json');this.entries=[];
   try{
@@ -79,9 +80,18 @@ class DeliveredEvents {
   for(const sub of subs)sub.pending=sub.pending.filter(item=>!settled.has(item));
   engine.persist();
  }
- prune(keep=()=>true){
-  const entries=this.entries.filter(r=>Date.parse(r.confirmedAt)+DELIVERY_RECEIPT_TTL>this.now() && keep(r));
+ prune(keep){
+  // Only the time bound is reusable. Always run explicit predicates, and
+  // invalidate on every publication, including an out-of-order insertion.
+  if(keep===undefined && this.now()<this.#pruneAt)return;
+  let next=Infinity;
+  const entries=this.entries.filter(r=>{
+   const expiry=Date.parse(r.confirmedAt)+DELIVERY_RECEIPT_TTL;
+   if(!(expiry>this.now()) || (keep!==undefined && !keep(r)))return false;
+   next=Math.min(next,expiry);return true;
+  });
   if(entries.length!==this.entries.length)this.#commit(entries,{pruneOnly:true});
+  this.#pruneAt=next;
  }
  find(eventId){this.prune();return structuredClone(this.entries.find(r=>r.eventId===eventId)??null);}
  recent({source,since,limit=20}={},keep=()=>true){
@@ -137,7 +147,7 @@ class DeliveredEvents {
    throw error;
   }
   const directory=openSync(this.store.directory,'r');try{fsyncSync(directory);}finally{closeSync(directory);}
-  this.entries=entries;this.#uncertain=false;
+  this.entries=entries;this.#pruneAt=-Infinity;this.#uncertain=false;
  }
 }
 

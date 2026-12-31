@@ -1,3 +1,6 @@
+import {readFileSync,statSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {deliveryPair,sealDelivery} from '../../src/events-mcp/delivery-continuity.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventError} from '../../src/events-mcp/webhook.mjs';
@@ -207,5 +210,59 @@ test('overlapping catalogs retain a newer transient gap and omit a genuinely den
   };
   try{await check(request());}finally{release.resolve();}
   await check(earlier);
+ }
+});
+
+test('identical enrolled catalogs verify the sealed pair without rewriting or cloning state',async t=>{
+ let calls=0;
+ const sources=Array.from({length:5},(_,i)=>source('feed-'+i,async()=>{calls++;}));
+ const h=setup(t,{sources,sessionMs:null});
+ h.store.close();sealDelivery(h.directory,deliveryPair(h.directory));h.restart();
+ const list=()=>dispatcher(h.engine)('events/list',params);
+ const expected=await list();
+ const files=['state.json','delivery-continuity.json'].map(name=>join(h.directory,name));
+ const snapshot=()=>files.map(path=>[statSync(path).ino,readFileSync(path,'utf8')]);
+ const before=snapshot();
+ const publish=t.mock.method(h.store.continuity,'publish');
+ const clone=globalThis.structuredClone;
+ let copies=0;
+ t.mock.method(globalThis,'structuredClone',(value,...args)=>{
+  if(value===h.store.state)copies++;
+  return clone(value,...args);
+ });
+ assert.deepEqual(await Promise.all([list(),list()]),[expected,expected]);
+ assert.equal(calls,15);
+ assert.equal(publish.mock.callCount(),0);
+ assert.equal(copies,0);
+ assert.deepEqual(snapshot(),before);
+ // A genuine transition and its recovery still require durable publication.
+ sources[0].authorize=async()=>{throw new EventError(-32015,'source_unavailable');};
+ assert.deepEqual((await list())._meta.source_catalog_gaps,['source_unavailable:feed-0']);
+ assert.equal(publish.mock.callCount(),1);
+ sources[0].authorize=async()=>{};
+ assert.deepEqual(await list(),expected);
+ assert.equal(publish.mock.callCount(),2);
+ // The authorization branch alone cannot prove that every byte is clean.
+ const key=Object.keys(h.store.state.access)[0];
+ const epoch=++h.store.state.access[key].epoch;
+ assert.deepEqual(await list(),expected);
+ assert.equal(publish.mock.callCount(),3);
+ h.restart();assert.equal(h.store.state.access[key].epoch,epoch);
+ assert.deepEqual((await list()).events,expected.events);
+});
+
+test('warm discovery refuses an externally changed seal, state, receipt or lease',async t=>{
+ for(const target of ['delivery-continuity.json','state.json','delivered-events.json','lease']){
+  const h=setup(t,{sources:[source('feed')],sessionMs:null});
+  h.store.close();sealDelivery(h.directory,deliveryPair(h.directory));h.restart();
+  await h.engine.list();
+  if(target==='lease')t.mock.method(h.store.lease,'assertHeld',()=>{throw Error('lease lost');});
+  else{
+   const path=join(h.directory,target);
+   const bytes=target==='delivered-events.json'?'{}':readFileSync(path,'utf8').replace('{','[');
+   writeFileSync(path,bytes,{mode:0o600});
+  }
+  await assert.rejects(h.engine.list(),{code:-32015,data:{reason:'storage_uncertain_restart_required'}},target);
+  assert.equal(h.engine.storageFault,true);
  }
 });
