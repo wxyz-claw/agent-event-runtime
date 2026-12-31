@@ -46,3 +46,97 @@ test('when every existing source is unavailable, the engine rejects and secondar
  assert.deepEqual(result.events.map(event=>event.name),['extra.record.ready']);
  assert.deepEqual(result._meta.source_catalog_gaps,['default_backend_unavailable']);
 });
+
+test('a catalog omits an authorization revoked while another source was pending', {timeout:4000}, async t=>{
+ const fast=source('fast'),slow=source('slow');
+ const h=setup(t,{sources:[fast,slow]});
+ const held=Promise.withResolvers(),saved=Promise.withResolvers();
+ const save=h.store.save.bind(h.store);
+ t.mock.method(h.store,'save',()=>{save();saved.resolve();});
+ slow.authorize=()=>held.promise;
+ const pending=h.engine.list();
+ try{
+  await saved.promise;
+  fast.authorize=async()=>{throw new EventError(-32012,'scope_forbidden');};
+  await assert.rejects(h.engine.authorize(fast,fast.scopes[0]),{code:-32012});
+ }finally{held.resolve();}
+ const result=await pending;
+ assert.deepEqual(result.events.map(x=>x.name),['slow.message.created','slow.message.modified','slow.message.changed']);
+});
+
+test('warm catalog scopes authorize individually but share one unchanged publication',async t=>{
+ let calls=0;
+ const sources=Array.from({length:5},(_,i)=>source('catalog-'+i,async()=>{calls++;}));
+ const h=setup(t,{sources});
+ const expected=await h.engine.list();
+ const save=t.mock.method(h.store,'save');
+ const again=await h.engine.list();
+ assert.deepEqual(again,expected);
+ assert.equal(calls,10);
+ assert.equal(save.mock.callCount(),1);
+});
+
+test('a slow second backend cannot publish an earlier authorization after the owner changes', {timeout:4000}, async t=>{
+ let binding='a'.repeat(64);
+ const first={...source('first',async()=>({pendingBinding:binding})),pendingBinding:()=>binding};
+ const h=setup(t,{sources:[first]});
+ const held=Promise.withResolvers(),ready=Promise.withResolvers();
+ const backend=defaultEngineBackend(h.engine);
+ const dispatch=dispatcher(h.engine,{backends:[
+  {...backend,list:async()=>{const result=await backend.list();ready.resolve();return result;}},
+  {id:'extra',list:()=>held.promise}
+ ]});
+ const pending=dispatch('events/list',params);
+ try{
+  await ready.promise;
+  binding='b'.repeat(64);
+  await h.engine.authorize(first,first.scopes[0]);
+ }finally{held.resolve({events:[{name:'extra.record.ready'}]});}
+ assert.deepEqual((await pending).events,[{name:'extra.record.ready'}]);
+});
+
+test('late catalog grants start a distinct publication and a failed shared save fences discovery',{timeout:4000},async t=>{
+ const fast=source('fast'),slow=source('slow');
+ const h=setup(t,{sources:[fast,slow]});
+ const expected=await h.engine.list();
+ const saved=Promise.withResolvers(),held=Promise.withResolvers();
+ slow.authorize=()=>held.promise;
+ const save=h.store.save.bind(h.store);
+ const calls=t.mock.method(h.store,'save',()=>{save();saved.resolve();});
+ const pending=h.engine.list();
+ try{await saved.promise;}finally{held.resolve();}
+ assert.deepEqual(await pending,expected);
+ assert.equal(calls.mock.callCount(),2);
+ calls.mock.mockImplementation(()=>{throw Error('synthetic disk fault');});
+ await assert.rejects(h.engine.list(),{code:-32015,data:{reason:'storage_uncertain_restart_required'}});
+ assert.equal(h.engine.storageFault,true);
+});
+
+test('a later transient denial invalidates just that catalog scope and reports its gap',{timeout:4000},async t=>{
+ const first=source('first'),second=source('second');
+ const h=setup(t,{sources:[first,second]});
+ await h.engine.list();
+ const held=Promise.withResolvers(),saved=Promise.withResolvers();
+ const save=h.store.save.bind(h.store);
+ t.mock.method(h.store,'save',()=>{save();saved.resolve();});
+ second.authorize=()=>held.promise;
+ const pending=h.engine.list();
+ try{
+  await saved.promise;
+  first.authorize=async()=>{throw new EventError(-32015,'reader_session_unavailable');};
+  await assert.rejects(h.engine.authorize(first,first.scopes[0]),{code:-32015});
+ }finally{held.resolve();}
+ const result=await pending;
+ assert.deepEqual(result.events.map(e=>e.name),['second.message.created','second.message.modified','second.message.changed']);
+ assert.deepEqual(result._meta.source_catalog_gaps,['source_unavailable:first']);
+});
+
+test('two overlapping catalog requests share neither a save nor authorization results',async t=>{
+ let calls=0;
+ const h=setup(t,{sources:['first','second'].map(id=>source(id,async()=>{calls++;}))});
+ const expected=await h.engine.list();
+ const save=t.mock.method(h.store,'save');
+ assert.deepEqual(await Promise.all([h.engine.list(),h.engine.list()]),[expected,expected]);
+ assert.equal(calls,6);
+ assert.equal(save.mock.callCount(),2);
+});

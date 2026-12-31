@@ -23,9 +23,15 @@
     "unknown callback after restart cannot retry under revoked source authorization"
   ],
   "regressions/events/catalog-isolation.test.mjs": [
+    "a catalog omits an authorization revoked while another source was pending",
+    "a later transient denial invalidates just that catalog scope and reports its gap",
+    "a slow second backend cannot publish an earlier authorization after the owner changes",
     "a transient source authorization gap preserves healthy primary and secondary catalogs",
     "healthy catalogs remain complete and denied scopes stay omitted without a transient gap",
+    "late catalog grants start a distinct publication and a failed shared save fences discovery",
+    "two overlapping catalog requests share neither a save nor authorization results",
     "unexpected catalog failures are not hidden by the secondary backend merge",
+    "warm catalog scopes authorize individually but share one unchanged publication",
     "when every existing source is unavailable, the engine rejects and secondary backend fallback reports the catalog gap"
   ],
   "regressions/events/combined-events.test.mjs": [
