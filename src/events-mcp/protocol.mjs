@@ -1,4 +1,5 @@
 import {EventError} from './webhook.mjs';
+import {currentCatalog} from './engine.mjs';
 import {StringDecoder} from 'node:string_decoder';
 
 export const STATUS_TOOL=Object.freeze({name:'events_status',description:'Read source counts and categorized delivery/coverage health. No keys, callback URLs, record IDs, bodies or version hashes.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}});
@@ -12,7 +13,13 @@ export function defaultEngineBackend(engine=null){
 }
 
 export async function listBackendEvents(backends){
- const inputs=backends.filter(backend=>backend.list),results=await Promise.allSettled(inputs.map(backend=>Promise.resolve().then(backend.list)));
+ const inputs=backends.filter(backend=>backend.list);
+ const settled=await Promise.allSettled(inputs.map(backend=>Promise.resolve().then(backend.list)));
+ const results=settled.map(result=>{
+  if(result.status==='rejected')return result;
+  try{return{status:'fulfilled',value:currentCatalog(result.value)};}
+  catch(reason){return{status:'rejected',reason};}
+ });
  for(let index=0;index<results.length;index++)if(results[index].status==='rejected'&&!inputs[index].unavailable(results[index].reason))throw results[index].reason;
  if(results.every(result=>result.status==='rejected'))throw results[0].reason;
  const gaps=[...backends.filter(backend=>!backend.list).map(backend=>backend.gap),...results.flatMap((result,index)=>result.status==='rejected'?[inputs[index].gap]:result.value?._meta?.source_catalog_gaps??[])];

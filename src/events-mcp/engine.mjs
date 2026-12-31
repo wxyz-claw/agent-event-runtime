@@ -16,6 +16,14 @@ const variants=source=>source.changeKind?[source.changeKind,'changed']:VARIANTS;
 const name=(source,change)=>`${source.id}.${source.recordType}.${change}`;
 const accepts=(source,event,change)=>CHANGES.includes(change) && (!source.changeKind || source.changeKind===change) && [name(source,change),name(source,'changed')].includes(event);
 const group=(source,scope)=>digest([source,scope]);
+const catalogOwner=Symbol('catalogOwner');
+// Never put authorization evidence on the wire. A composite dispatcher can
+// recheck the exact grants after its last backend settles without new reads.
+const catalogChecks=new WeakMap();
+export function currentCatalog(value){
+  const check=catalogChecks.get(value);
+  return check?check():value;
+}
 const keys=(value,expected)=>value && typeof value==='object' && !Array.isArray(value) && Object.keys(value).sort().join(',')===[...expected].sort().join(',');
 const iso=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
 const dataKeys=s=>['source',s.scopeKey,'record_id','version','change_type','observed_at',...(s.contextKeys??[])];
@@ -276,7 +284,7 @@ export class EventEngine {
   }
   epoch(key){return this.store.state.access[key]?.epoch??0;}
   granted(key,epoch){const a=this.store.state.access[key];return a?.status==='authorized' && a.epoch===epoch;}
-  async authorize(source,scope,recoverySignal){
+  async authorize(source,scope,recoverySignal,catalog){
     const key=group(source.id,scope),epoch=this.epoch(key);
     let binding;
     try{
@@ -308,6 +316,22 @@ export class EventEngine {
       // preserve that failure without its reader output or callback details.
       failure.data={...failure.data,source:source.id,diagnostic};throw failure;
     }
+    // Only already-granted, unbound scopes that finished authorization
+    // together in this list may share a write. Close the group at queue
+    // entry. Never reuse a completed write or cross another queued operation.
+    if(!binding && !recoverySignal && catalog?.[catalogOwner]===this && this.granted(key,epoch)){
+      if(!catalog.saving || catalog.tail!==this.queue){
+        const saving=this.exclusive(()=>{
+          if(catalog.saving===saving)catalog.saving=null;
+          this.persist();
+        });
+        catalog.saving=saving;catalog.tail=this.queue;
+      }
+      await catalog.saving;
+      this.checkSession();
+      if(!this.granted(key,epoch))throw new EventError(-32012,'access_changed');
+      return epoch;
+    }
     return this.exclusive(()=>{
       if(recoverySignal?.aborted)throw recoverySignal.reason;
       if(this.epoch(key)!==epoch)throw new EventError(-32012,'access_changed');
@@ -320,7 +344,10 @@ export class EventEngine {
              sub.lastFailure?.stage==='authorization' && sub.readRetryAt>this.now())sub.readRetryAt=this.now();
         }
       }
-      if(binding)this.#pendingGrants.set(key,{binding});
+      if(binding){
+        this.#pendingGrants.set(key,{binding});
+        if(catalog?.[catalogOwner]===this)catalog.bindings.set(key,binding);
+      }
       this.store.state.access[key]={epoch,status:'authorized'};this.persist();return epoch;
     });
   }
@@ -358,30 +385,47 @@ export class EventEngine {
     // Starting scoped checks together lets the reader share its in-flight
     // login/inventory reads even when those reads exceed the cache lifetime.
     // Each scope still completes the same authorization and epoch checks.
+    const bindings=new Map(),catalog={[catalogOwner]:this,bindings};
     const checked=await Promise.all([...this.sources.values()].map(async s=>{
-      const results=await Promise.allSettled(s.scopes.map(scope=>this.authorize(s,scope)));
+      const requested=[...s.scopes];
+      const results=await Promise.allSettled(requested.map(scope=>this.authorize(s,scope,undefined,catalog)));
+      return{s,requested,results};
+    }));
+    const check=()=>this.#catalog(checked,bindings);
+    const result=check();
+    catalogChecks.set(result,check);
+    return result;
+  }
+  #catalog(checked,bindings){
+    this.checkSession();
+    // A slow peer can outlive another scope's successful check. Revalidate
+    // each result against its own access epoch when assembling the catalog.
+    const events=[],gaps=[];let firstFailure;
+    for(const {s,requested,results} of checked){
       const scopes=[],failures=[];
       for(let i=0;i<results.length;i++){
         const result=results[i];
-        if(result.status==='fulfilled')scopes.push(s.scopes[i]);
+        if(result.status==='fulfilled'){
+          const scope=requested[i],key=group(s.id,scope);
+          if(this.sources.get(s.id)!==s || !s.scopes.includes(scope))continue;
+          if(this.granted(key,result.value) && (!this.#boundSources.has(s.id) ||
+             bindings.has(key) && this.#pendingGrants.get(key)?.binding===bindings.get(key)))scopes.push(scope);
+          else if(this.store.state.access[key]?.status==='unavailable'){
+            const error=new EventError(-32015,'source_unavailable');
+            error.data.source=s.id;failures.push(error);
+          }
+        }
         else if(result.reason.code===-32012)continue;
         else if(result.reason instanceof EventError && result.reason.code===-32015 && result.reason.data?.reason==='source_unavailable' && result.reason.data?.source===s.id)failures.push(result.reason);
         else throw result.reason;
       }
-      return{s,scopes,failures};
-    }));
-    const events=[],gaps=[];
-    for(const {s,scopes,failures} of checked){
-      if(failures.length)gaps.push(`source_unavailable:${s.id}`);
+      if(failures.length){gaps.push(`source_unavailable:${s.id}`);firstFailure??=failures[0];}
       if(!scopes.length)continue;
       for(const variant of variants(s))events.push({name:name(s,variant),description:`Observed ${s.id} ${s.recordType} ${variant==='changed'?s.changeKind??'created or modified, distinguished by payload change_type':variant}; scoped baseline and bounded coverage. No replay or disappearance/cancellation inference.`,delivery:['webhook'],
         inputSchema:{type:'object',properties:{[s.scopeKey]:{type:'string',enum:scopes}},required:[s.scopeKey],additionalProperties:false},
         payloadSchema:{type:'object',properties:{source:{type:'string',const:s.id},[s.scopeKey]:{type:'string'},record_id:{type:'string'},version:{type:'string'},change_type:{type:'string',...(variant==='changed'?{enum:s.changeKind?[s.changeKind]:[...CHANGES]}:{const:variant})},observed_at:{type:'string',format:'date-time'},...(s.lateObservation?{late:{type:'boolean',const:true}}:{}),...Object.fromEntries((s.contextKeys??[]).map(key=>[key,{type:'string'}]))},required:dataKeys(s),additionalProperties:false}});
     }
-    if(!events.length){
-      const failure=checked.flatMap(result=>result.failures)[0];
-      if(failure)throw failure;
-    }
+    if(!events.length && firstFailure)throw firstFailure;
     return{events,...(gaps.length?{_meta:{source_catalog_gaps:gaps}}:{})};
   }
   active(id,generation){this.checkSession();return this.store.state.subscriptions.find(s=>s.id===id && s.generation===generation && s.expires>this.now());}
